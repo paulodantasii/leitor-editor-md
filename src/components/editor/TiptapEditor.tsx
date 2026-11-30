@@ -89,6 +89,7 @@ import {
   findHeadingIndexByAnchor,
 } from '../../services/headingAnchorService';
 import { extractSectionMarkdownByHeadingIndex } from '../../services/sectionCopyService';
+import { stripNonMarkdownMarksFromSlice } from '../../services/readingCopyService';
 import {
   getTopLevelBlockCharRanges,
   serializeDocIncrementally,
@@ -465,6 +466,7 @@ export const TiptapEditor: React.FC = () => {
         from,
         to,
         color: 'yellow',
+        preserveOverlappedColor: true,
         scopeKey: activeDocId,
         collapseToEnd: true,
       });
@@ -573,6 +575,14 @@ export const TiptapEditor: React.FC = () => {
     shouldRerenderOnTransaction: false,
     content: parseMarkdownWithHighlightComments(useAppStore.getState().document?.content || '').bodyMarkdown,
     editable: isEditable,
+    editorProps: {
+      transformCopied: (slice, view) => {
+        if (!view.editable) {
+          return stripNonMarkdownMarksFromSlice(slice);
+        }
+        return slice;
+      },
+    },
     onUpdate: ({ transaction }) => {
       if (!transaction.docChanged) return;
       scheduleDebouncedContentRef.current();
@@ -1446,7 +1456,10 @@ export const TiptapEditor: React.FC = () => {
         }
       }
 
-      const sectionText = extractSectionMarkdownByHeadingIndex(markdown, headingIndex);
+      const preserveHtml = useAppStore.getState().isEditable || isSourceModeRef.current;
+      const sectionText = extractSectionMarkdownByHeadingIndex(markdown, headingIndex, {
+        preserveHtml,
+      });
       if (!sectionText) return false;
 
       return copyTextToClipboard(sectionText);

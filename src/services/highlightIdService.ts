@@ -234,6 +234,7 @@ export interface ApplyHighlightOptions {
   readonly from?: number;
   readonly to?: number;
   readonly color?: HighlightColor;
+  readonly preserveOverlappedColor?: boolean;
   readonly id?: string | null;
   readonly scopeKey?: string | null;
   readonly collapseToEnd?: boolean;
@@ -299,9 +300,14 @@ function collectOverlappedHighlights(
   doc: any,
   from: number,
   to: number
-): { overlappedIds: Set<string>; hasOverlappedIdlessMark: boolean } {
+): {
+  overlappedIds: Set<string>;
+  hasOverlappedIdlessMark: boolean;
+  firstOverlappedColor: HighlightColor | null;
+} {
   const overlappedIds = new Set<string>();
   let hasOverlappedIdlessMark = false;
+  let firstOverlappedColor: HighlightColor | null = null;
 
   doc.nodesBetween(from, to, (node: any, pos: number) => {
     if (!node?.isText || !Array.isArray(node.marks)) return;
@@ -310,6 +316,11 @@ function collectOverlappedHighlights(
     for (let i = 0; i < node.marks.length; i++) {
       const mark = node.marks[i];
       if (mark?.type?.name !== 'customHighlight') continue;
+
+      if (firstOverlappedColor === null) {
+        const rawColor = typeof mark.attrs?.color === 'string' ? mark.attrs.color.trim() : '';
+        firstOverlappedColor = (rawColor || 'yellow') as HighlightColor;
+      }
 
       const rawId = typeof mark.attrs?.id === 'string' ? mark.attrs.id.trim() : '';
       if (rawId) {
@@ -320,7 +331,7 @@ function collectOverlappedHighlights(
     }
   });
 
-  return { overlappedIds, hasOverlappedIdlessMark };
+  return { overlappedIds, hasOverlappedIdlessMark, firstOverlappedColor };
 }
 
 function removeOverlappedHighlightsFromTr(
@@ -414,7 +425,7 @@ export function createHighlightTransaction(
   const markType = state.schema?.marks?.customHighlight;
   if (!markType) return null;
 
-  const { overlappedIds, hasOverlappedIdlessMark } = collectOverlappedHighlights(
+  const { overlappedIds, hasOverlappedIdlessMark, firstOverlappedColor } = collectOverlappedHighlights(
     state.doc,
     trimmed.from,
     trimmed.to
@@ -434,7 +445,10 @@ export function createHighlightTransaction(
     options?.id && options.id.trim()
       ? options.id.trim()
       : generateNextHighlightId(state.doc, options?.scopeKey);
-  const resolvedColor: HighlightColor = options?.color || 'yellow';
+  const resolvedColor: HighlightColor =
+    options?.preserveOverlappedColor && firstOverlappedColor
+      ? firstOverlappedColor
+      : options?.color || 'yellow';
 
   tr.addMark(trimmed.from, trimmed.to, markType.create({ color: resolvedColor, id: resolvedId }));
 

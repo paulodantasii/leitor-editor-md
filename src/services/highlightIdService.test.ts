@@ -463,4 +463,170 @@ describe('createHighlightTransaction & resolveTrimmedHighlightRange', () => {
     const alreadyHasId = ensureHighlightIdAtPos(updatedDoc ? EditorState.create({ doc: updatedDoc }) : state, 20, 'doc-ensure');
     expect(alreadyHasId).toEqual({ tr: null, id: '00004' });
   });
+
+  describe('preserveOverlappedColor', () => {
+    it('mantém a cor do grifo anterior ao selecionar trecho menor dentro de grifo colorido', () => {
+      const oldMark = testSchema.marks.customHighlight.create({ color: 'blue', id: '00001' });
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [
+          testSchema.text('A '),
+          testSchema.text('casa amarela bonita', [oldMark]),
+          testSchema.text(' caiu'),
+        ]),
+      ]);
+      // Seleciona "amarela" (posições 8..15)
+      const state = EditorState.create({
+        doc,
+        selection: TextSelection.create(doc, 8, 15),
+      });
+
+      const result = createHighlightTransaction(state, {
+        color: 'yellow',
+        preserveOverlappedColor: true,
+        scopeKey: 'doc-preserve-smaller',
+      });
+      expect(result).not.toBeNull();
+      const nextState = state.apply(result!.tr);
+
+      expect(extractHighlightedRuns(nextState.doc)).toEqual([
+        { text: 'amarela', color: 'blue', id: '00002', isBold: false },
+      ]);
+    });
+
+    it('mantém a cor do grifo anterior ao selecionar trecho maior/parcialmente sobreposto', () => {
+      const oldMark = testSchema.marks.customHighlight.create({ color: 'green', id: '00001' });
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [
+          testSchema.text('A '),
+          testSchema.text('casa amarela', [oldMark]),
+          testSchema.text(' caiu'),
+        ]),
+      ]);
+      // Seleciona "casa amarela caiu" (posições 3..20)
+      const state = EditorState.create({
+        doc,
+        selection: TextSelection.create(doc, 3, 20),
+      });
+
+      const result = createHighlightTransaction(state, {
+        color: 'yellow',
+        preserveOverlappedColor: true,
+        scopeKey: 'doc-preserve-larger',
+      });
+      expect(result).not.toBeNull();
+      const nextState = state.apply(result!.tr);
+
+      expect(extractHighlightedRuns(nextState.doc)).toEqual([
+        { text: 'casa amarela caiu', color: 'green', id: '00002', isBold: false },
+      ]);
+    });
+
+    it('mantém a cor e o negrito ao refazer grifo dividido por múltiplos nós', () => {
+      const oldMark = testSchema.marks.customHighlight.create({ color: 'orange', id: '00001' });
+      const boldMark = testSchema.marks.bold.create();
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [
+          testSchema.text('Texto ', [oldMark]),
+          testSchema.text('muito', [oldMark, boldMark]),
+          testSchema.text(' importante', [oldMark]),
+        ]),
+      ]);
+      // Seleciona "muito" (posições 7..12)
+      const state = EditorState.create({
+        doc,
+        selection: TextSelection.create(doc, 7, 12),
+      });
+
+      const result = createHighlightTransaction(state, {
+        color: 'yellow',
+        preserveOverlappedColor: true,
+        scopeKey: 'doc-preserve-multinode',
+      });
+      expect(result).not.toBeNull();
+      const nextState = state.apply(result!.tr);
+
+      expect(extractHighlightedRuns(nextState.doc)).toEqual([
+        { text: 'muito', color: 'orange', id: '00002', isBold: true },
+      ]);
+    });
+
+    it('mantém a cor de grifo legado sem data-id ao refazer por cima dele', () => {
+      const legacyMark = testSchema.marks.customHighlight.create({ color: 'purple', id: null });
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [
+          testSchema.text('Trecho '),
+          testSchema.text('legado colorido', [legacyMark]),
+          testSchema.text(' fim'),
+        ]),
+      ]);
+      // Seleciona "legado" (posições 8..14)
+      const state = EditorState.create({
+        doc,
+        selection: TextSelection.create(doc, 8, 14),
+      });
+
+      const result = createHighlightTransaction(state, {
+        color: 'yellow',
+        preserveOverlappedColor: true,
+        scopeKey: 'doc-preserve-legacy',
+      });
+      expect(result).not.toBeNull();
+      const nextState = state.apply(result!.tr);
+
+      expect(extractHighlightedRuns(nextState.doc)).toEqual([
+        { text: 'legado', color: 'purple', id: '00001', isBold: false },
+      ]);
+    });
+
+    it('mantém a cor do primeiro grifo ao cruzar dois grifos de cores diferentes', () => {
+      const mark1 = testSchema.marks.customHighlight.create({ color: 'green', id: '00001' });
+      const mark2 = testSchema.marks.customHighlight.create({ color: 'purple', id: '00002' });
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [
+          testSchema.text('Primeira parte', [mark1]),
+          testSchema.text(' meio '),
+          testSchema.text('segunda parte', [mark2]),
+        ]),
+      ]);
+      // Seleciona "parte meio segunda" (posições 10..28)
+      const state = EditorState.create({
+        doc,
+        selection: TextSelection.create(doc, 10, 28),
+      });
+
+      const result = createHighlightTransaction(state, {
+        color: 'yellow',
+        preserveOverlappedColor: true,
+        scopeKey: 'doc-preserve-two',
+      });
+      expect(result).not.toBeNull();
+      const nextState = state.apply(result!.tr);
+
+      expect(extractHighlightedRuns(nextState.doc)).toEqual([
+        { text: 'parte meio segunda', color: 'green', id: '00003', isBold: false },
+      ]);
+    });
+
+    it('usa a cor padrão (yellow) quando não há grifo sobreposto', () => {
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [testSchema.text('Texto sem grifo')]),
+      ]);
+      const state = EditorState.create({
+        doc,
+        selection: TextSelection.create(doc, 1, 6),
+      });
+
+      const result = createHighlightTransaction(state, {
+        color: 'yellow',
+        preserveOverlappedColor: true,
+        scopeKey: 'doc-preserve-fresh',
+      });
+      expect(result).not.toBeNull();
+      const nextState = state.apply(result!.tr);
+
+      expect(extractHighlightedRuns(nextState.doc)).toEqual([
+        { text: 'Texto', color: 'yellow', id: '00001', isBold: false },
+      ]);
+    });
+  });
 });

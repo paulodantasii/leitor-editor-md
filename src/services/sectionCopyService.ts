@@ -3,18 +3,30 @@ import {
   HIGHLIGHT_COMMENTS_END_MARKER,
   parseMarkdownWithHighlightComments,
 } from './highlightCommentsService';
+import { stripHtmlTagsFromMarkdown } from './readingCopyService';
+
+export interface ExtractSectionOptions {
+  /**
+   * Quando `true` (Modos Edição e Código-Fonte), preserva `<mark>` e demais tags HTML.
+   * Quando `false` ou omitido (Modo Leitura), remove `<mark>` e tags HTML inline
+   * mantendo apenas a formatação Markdown.
+   */
+  readonly preserveHtml?: boolean;
+}
 
 /**
  * Extrai o Markdown completo da seção iniciada pelo título de índice `headingIndex`
  * (0-based, mesma ordem de `extractHeadingsFromMarkdown`), indo até a linha anterior
  * ao próximo título de nível igual ou inferior (`level <= targetLevel`).
  *
- * Exclui o bloco oculto de comentários de grifos e remove tags `<mark>` para entregar
- * texto limpo pronto para cópia.
+ * Exclui o bloco oculto de comentários de grifos. No Modo Leitura (`preserveHtml: false`),
+ * remove `<mark>` e tags HTML inline de formatação; nos Modos Edição e Código-Fonte
+ * (`preserveHtml: true`), preserva todo o HTML da seção.
  */
 export function extractSectionMarkdownByHeadingIndex(
   rawMarkdown: string,
-  headingIndex: number
+  headingIndex: number,
+  options?: ExtractSectionOptions
 ): string | null {
   if (!rawMarkdown || headingIndex < 0) return null;
 
@@ -83,11 +95,12 @@ export function extractSectionMarkdownByHeadingIndex(
 
   if (startLineIdx === -1) return null;
 
-  const sectionText = lines
-    .slice(startLineIdx, endLineIdx)
-    .join('\n')
-    .replace(/<\/?mark\b[^>]*>/gi, '')
-    .trimEnd();
+  const rawSectionText = lines.slice(startLineIdx, endLineIdx).join('\n');
+  const sectionText = (
+    options?.preserveHtml
+      ? rawSectionText
+      : stripHtmlTagsFromMarkdown(rawSectionText)
+  ).trimEnd();
 
   return sectionText;
 }
