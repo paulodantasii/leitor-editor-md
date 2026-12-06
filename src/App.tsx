@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { Header } from './components/layout/Header';
 import { TiptapEditor } from './components/editor/TiptapEditor';
-import { OneDriveModal } from './components/modals/OneDriveModal';
+import { CloudBrowserModal } from './components/modals/CloudBrowserModal';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { RecentDocumentsModal } from './components/modals/RecentDocumentsModal';
 import { CloudConflictModal } from './components/modals/CloudConflictModal';
@@ -11,7 +11,9 @@ import { useAppStore } from './store/useAppStore';
 
 import { ReadingStatusBar } from './components/layout/ReadingStatusBar';
 import { useAutoSaveAndSync } from './hooks/useAutoSaveAndSync';
-import { getActiveAccount } from './services/msalService';
+import { getCloudProvider } from './services/cloud/cloudRegistry';
+import { getCloudRef } from './services/cloud/cloudRef';
+import { subscribeGoogleSessionChange } from './services/cloud/googleAuthService';
 import { saveActiveDocument } from './services/documentSaveService';
 import { initAutoUpdateListeners } from './services/appUpdateService';
 
@@ -27,24 +29,38 @@ export const App: React.FC = () => {
   const docTitle = useAppStore((state) => state.document?.title);
   const hasDocument = useAppStore((state) => Boolean(state.document));
   const toggleHighlightMode = useAppStore((state) => state.toggleHighlightMode);
-  const setUserProfile = useAppStore((state) => state.setUserProfile);
+  const setCloudAccount = useAppStore((state) => state.setCloudAccount);
   const setSyncNotification = useAppStore((state) => state.setSyncNotification);
 
-  // Restore MSAL session on boot so background cloud sync is immediately active
+  // Restore Google Drive and OneDrive sessions on boot so background cloud sync is immediately active
   useEffect(() => {
-    getActiveAccount()
-      .then((account) => {
-        if (account) {
-          setUserProfile({
-            name: account.name || account.username,
-            email: account.username,
-          });
+    void getCloudProvider('googledrive')
+      .restoreSession()
+      .then((res) => {
+        if (res.profile) {
+          setCloudAccount('googledrive', res.profile, res.authStatus);
+        }
+      })
+      .catch((err) => {
+        console.warn('Falha ao restaurar sessão Google Drive no boot:', err);
+      });
+
+    void getCloudProvider('onedrive')
+      .restoreSession()
+      .then((res) => {
+        if (res.profile) {
+          setCloudAccount('onedrive', res.profile, res.authStatus);
         }
       })
       .catch((err) => {
         console.warn('Falha ao restaurar sessão MSAL no boot:', err);
       });
-  }, [setUserProfile]);
+
+    const unsubscribe = subscribeGoogleSessionChange((res) => {
+      setCloudAccount('googledrive', res.profile, res.authStatus);
+    });
+    return unsubscribe;
+  }, [setCloudAccount]);
 
   // Activates background autosave and beforeunload guard
   useAutoSaveAndSync();
@@ -76,7 +92,7 @@ export const App: React.FC = () => {
         const doc = state.document;
         if (!doc) return;
 
-        const hasSource = Boolean(doc.oneDriveItemId || state.fileHandle || doc.fileHandle);
+        const hasSource = Boolean(getCloudRef(doc) || state.fileHandle || doc.fileHandle);
         if (!hasSource) {
           state.setIsSaveDestinationModalOpen(true);
           return;
@@ -154,7 +170,7 @@ export const App: React.FC = () => {
       </main>
 
       <ReadingStatusBar />
-      <OneDriveModal />
+      <CloudBrowserModal />
       <SettingsModal />
       <RecentDocumentsModal />
       <CloudConflictModal />

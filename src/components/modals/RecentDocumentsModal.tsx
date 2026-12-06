@@ -13,12 +13,14 @@ import {
   MAX_VERSIONS_PER_DOCUMENT,
 } from '../../services/recentDocumentsService';
 import { downloadMarkdownFile } from '../../services/exportService';
+import { getCloudRef, isSameCloudRef } from '../../services/cloud/cloudRef';
 import { MiddleEllipsisText } from '@/components/ui/MiddleEllipsisText';
 import { ModalBackButton, ModalCloseButton } from '../ui/ModalNavButtons';
 import {
   History,
   Search,
   Cloud,
+  HardDrive,
   FileText,
   Trash2,
   Clock,
@@ -407,15 +409,20 @@ export const RecentDocumentsModal: React.FC = () => {
             </div>
           ) : (
             filteredDocs.map((item) => {
+              const itemCloudRef = getCloudRef(item);
+              const currentCloudRef = getCloudRef(currentDoc);
+              const isGoogleDrive = itemCloudRef?.provider === 'googledrive' || item.sourceType === 'googledrive';
+              const isOneDrive = itemCloudRef?.provider === 'onedrive' || item.isOneDrive;
+
               const isCurrent = currentDoc
-                ? Boolean(currentDoc.oneDriveItemId && currentDoc.oneDriveItemId === item.oneDriveItemId) ||
+                ? Boolean(currentCloudRef && itemCloudRef && isSameCloudRef(currentCloudRef, itemCloudRef)) ||
                   Boolean(
                     currentDoc.docId &&
                       (item.id === `draft:${currentDoc.docId}` ||
                         item.id === `file:${currentDoc.docId}` ||
                         item.id === `local_${currentDoc.docId}`)
                   ) ||
-                  Boolean(!currentDoc.oneDriveItemId && currentDoc.title === item.title)
+                  Boolean(!currentCloudRef && currentDoc.title === item.title)
                 : false;
 
               return (
@@ -431,14 +438,18 @@ export const RecentDocumentsModal: React.FC = () => {
                   <div className="flex items-center gap-3 min-w-0 pr-3">
                     <div
                       className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                        item.isOneDrive
+                        isGoogleDrive
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                          : isOneDrive
                           ? 'bg-sky-100 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
                           : item.sourceType === 'local_file'
-                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                          ? 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                           : 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
                       }`}
                     >
-                      {item.isOneDrive ? (
+                      {isGoogleDrive ? (
+                        <HardDrive className="w-4 h-4" />
+                      ) : isOneDrive ? (
                         <Cloud className="w-4 h-4" />
                       ) : item.sourceType === 'local_file' ? (
                         <Folder className="w-4 h-4" />
@@ -453,12 +464,16 @@ export const RecentDocumentsModal: React.FC = () => {
                           text={item.title}
                           className="text-xs font-bold text-slate-800 dark:text-slate-100 max-w-[300px]"
                         />
-                        {item.isOneDrive ? (
+                        {isGoogleDrive ? (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 shrink-0">
+                            Google Drive
+                          </span>
+                        ) : isOneDrive ? (
                           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 shrink-0">
                             OneDrive
                           </span>
                         ) : item.sourceType === 'local_file' ? (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 shrink-0">
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 shrink-0">
                             Arquivo Local
                           </span>
                         ) : (

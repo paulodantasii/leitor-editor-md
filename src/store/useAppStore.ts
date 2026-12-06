@@ -9,6 +9,9 @@ import {
   TabItem,
   TabGroup,
   OneDriveItem,
+  CloudItem,
+  CloudProviderId,
+  CloudAuthStatus,
 } from '../types';
 import {
   loadUserPreferences,
@@ -31,13 +34,21 @@ import {
 } from '../services/recentDocumentsService';
 import { isBlankUntitledDocument, isHomeTab, HOME_TAB_TITLE } from '../services/documentUtils';
 import { flushPendingEditorContent, markBridgeClean } from '../services/editorContentBridge';
-import { renameOneDriveFile } from '../services/oneDriveService';
+import { getCloudProvider } from '../services/cloud/cloudRegistry';
+import {
+  clearCloudRef,
+  getCloudDocId,
+  getCloudRef,
+  isSameCloudRef,
+  withCloudRef,
+} from '../services/cloud/cloudRef';
 import { hasValidThemeReloadSnapshot } from '../services/themeReloadSnapshot';
 
 export type ModalHistoryEntry =
   | { modal: 'open_source' }
   | { modal: 'save_destination' }
   | { modal: 'onedrive'; mode: 'open' | 'save_as'; successAction?: 'close' | null }
+  | { modal: 'googledrive'; mode: 'open' | 'save_as'; successAction?: 'close' | null }
   | { modal: 'settings' }
   | { modal: 'recent' }
   | { modal: 'install' };
@@ -106,12 +117,18 @@ interface AppState {
   // Sync & Cloud
   syncStatus: SyncStatus;
   setSyncStatus: (status: SyncStatus) => void;
+  cloudAccounts: Record<CloudProviderId, UserProfile | null>;
+  cloudAuthStatus: Record<CloudProviderId, CloudAuthStatus>;
+  setCloudAccount: (provider: CloudProviderId, profile: UserProfile | null, authStatus?: CloudAuthStatus) => void;
+  setCloudAuthStatus: (provider: CloudProviderId, status: CloudAuthStatus) => void;
   userProfile: UserProfile | null;
   setUserProfile: (profile: UserProfile | null) => void;
   syncNotification: string | null;
   setSyncNotification: (msg: string | null) => void;
   cloudConflict: { cloudModified: string; cloudContent: string } | null;
   setCloudConflict: (conflict: { cloudModified: string; cloudContent: string } | null) => void;
+  syncCloudFileRenamed: (provider: CloudProviderId, itemId: string, updatedItem: CloudItem) => Promise<void>;
+  detachDeletedCloudItems: (provider: CloudProviderId, deletedIds: string[]) => Promise<void>;
   syncOneDriveFileRenamed: (itemId: string, updatedItem: OneDriveItem) => Promise<void>;
   detachDeletedOneDriveItems: (deletedIds: string[]) => Promise<void>;
 
@@ -123,9 +140,17 @@ interface AppState {
   isOpenSourceModalOpen: boolean;
   setIsOpenSourceModalOpen: (open: boolean) => void;
   isOneDriveModalOpen: boolean;
+  isGoogleDriveModalOpen: boolean;
+  cloudModalProvider: CloudProviderId;
   oneDriveModalMode: 'open' | 'save_as';
   oneDriveSuccessAction: 'close' | null;
   setIsOneDriveModalOpen: (open: boolean, mode?: 'open' | 'save_as', successAction?: 'close' | null) => void;
+  setIsCloudModalOpen: (
+    open: boolean,
+    provider?: CloudProviderId,
+    mode?: 'open' | 'save_as',
+    successAction?: 'close' | null
+  ) => void;
   setOneDriveSuccessAction: (action: 'close' | null) => void;
   isSaveDestinationModalOpen: boolean;
   setIsSaveDestinationModalOpen: (open: boolean) => void;
@@ -198,15 +223,20 @@ const HOME_VIEW_STATE: Pick<
 const persistTabsSession = (activeTabId: string | null, tabs: TabItem[], groups: TabGroup[]) => {
   saveOpenTabsSession({
     activeTabId,
-    tabs: tabs.map((t) => ({
-      id: t.id,
-      title: t.title,
-      docId: t.docId,
-      oneDriveItemId: t.oneDriveItemId || null,
-      isDirty: t.isDirty,
-      groupId: t.groupId ?? null,
-      kind: t.kind ?? 'doc',
-    })),
+    tabs: tabs.map((t) => {
+      const ref = getCloudRef(t);
+      return {
+        id: t.id,
+        title: t.title,
+        docId: t.docId,
+        oneDriveItemId: ref?.provider === 'onedrive' ? ref.itemId : t.oneDriveItemId || null,
+        cloudProvider: ref?.provider ?? null,
+        cloudItemId: ref?.itemId ?? null,
+        isDirty: t.isDirty,
+        groupId: t.groupId ?? null,
+        kind: t.kind ?? 'doc',
+      };
+    }),
     groups,
   });
 };
@@ -267,6 +297,8 @@ if (!isThemeReload) {
         isDirty: t.isDirty,
         docId: t.docId,
         oneDriveItemId: t.oneDriveItemId,
+        cloudProvider: t.cloudProvider ?? (t.oneDriveItemId ? 'onedrive' : null),
+        cloudItemId: t.cloudItemId ?? t.oneDriveItemId ?? null,
         fileHandle: isCurActive && initialDoc ? initialDoc.fileHandle || null : null,
         groupId: t.groupId ?? null,
         snapshot: isCurActive && initialDoc ? initialDoc : undefined,
@@ -281,6 +313,8 @@ if (!isThemeReload) {
         isDirty: initialDoc.isDirty,
         docId: initialDoc.docId || 'doc-initial',
         oneDriveItemId: initialDoc.oneDriveItemId,
+        cloudProvider: initialDoc.cloudProvider ?? (initialDoc.oneDriveItemId ? 'onedrive' : null),
+        cloudItemId: initialDoc.cloudItemId ?? initialDoc.oneDriveItemId ?? null,
         fileHandle: initialDoc.fileHandle || null,
         groupId: null,
         snapshot: initialDoc,
@@ -300,7 +334,7 @@ const persistDraftOnLeave = (
   update: (list: RecentDocumentItem[]) => void
 ): void => {
   if (!doc || isBlankUntitledDocument(doc)) return;
-  if (doc.oneDriveItemId || doc.fileHandle) return; // fontes graváveis são tratadas pelo autosave/coordinator
+  if (getCloudRef(doc) || doc.fileHandle) return; // fontes graváveis são tratadas pelo autosave/coordinator
   saveRecentDocument(doc)
     .then(update)
     .catch((err) => console.warn('Falha ao salvar rascunho ao ir para a tela inicial:', err));
@@ -324,10 +358,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openTab: (doc, fileHandle) => {
     const state = get();
+    const docCloudRef = getCloudRef(doc);
 
-    // 1. Verifica se já existe aba aberta com o mesmo arquivo (OneDrive ou handle/docId idêntico)
+    // 1. Verifica se já existe aba aberta com o mesmo arquivo (Nuvem ou handle/docId idêntico)
     const existingTab = state.tabs.find((t) => {
-      if (doc.oneDriveItemId && t.oneDriveItemId && doc.oneDriveItemId === t.oneDriveItemId) {
+      const tabCloudRef = getCloudRef(t);
+      if (docCloudRef && tabCloudRef && isSameCloudRef(docCloudRef, tabCloudRef)) {
         return true;
       }
       if (doc.docId && t.docId && doc.docId === t.docId) {
@@ -363,7 +399,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const normalizedDoc: DocumentState = {
       title: doc.title,
       content: doc.content ?? '',
-      oneDriveItemId: doc.oneDriveItemId ?? null,
+      oneDriveItemId: docCloudRef?.provider === 'onedrive' ? docCloudRef.itemId : doc.oneDriveItemId ?? null,
+      cloudProvider: docCloudRef?.provider ?? null,
+      cloudItemId: docCloudRef?.itemId ?? null,
       lastSavedAt: doc.lastSavedAt ?? null,
       isDirty: doc.isDirty ?? false,
       revision: rev,
@@ -389,6 +427,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               isDirty: normalizedDoc.isDirty,
               docId: targetDocId,
               oneDriveItemId: normalizedDoc.oneDriveItemId,
+              cloudProvider: normalizedDoc.cloudProvider,
+              cloudItemId: normalizedDoc.cloudItemId,
               fileHandle: normalizedDoc.fileHandle,
               snapshot: normalizedDoc,
             }
@@ -417,6 +457,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               isDirty: updatedDoc.isDirty,
               docId: targetDocId,
               oneDriveItemId: updatedDoc.oneDriveItemId,
+              cloudProvider: updatedDoc.cloudProvider,
+              cloudItemId: updatedDoc.cloudItemId,
               fileHandle: updatedDoc.fileHandle,
               snapshot: updatedDoc,
             }
@@ -450,6 +492,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       isDirty: newDoc.isDirty,
       docId: targetDocId,
       oneDriveItemId: newDoc.oneDriveItemId,
+      cloudProvider: newDoc.cloudProvider,
+      cloudItemId: newDoc.cloudItemId,
       fileHandle: newDoc.fileHandle,
       groupId: null,
       snapshot: newDoc,
@@ -568,17 +612,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     let targetDoc: DocumentState | null = targetTab.snapshot || null;
     let targetHandle = targetTab.fileHandle || null;
 
+    const tabCloudRef = getCloudRef(targetTab);
     if (!targetDoc || (targetDoc.storedInDb && !targetDoc.content)) {
       try {
         const recents = await getRecentDocuments();
         const candidateId = getDocumentIdentifier({
           docId: targetTab.docId,
           oneDriveItemId: targetTab.oneDriveItemId,
+          cloudProvider: targetTab.cloudProvider,
+          cloudItemId: targetTab.cloudItemId,
           title: targetTab.title,
         });
         const match = recents.find(
           (r) =>
-            (targetTab.oneDriveItemId && r.oneDriveItemId === targetTab.oneDriveItemId) ||
+            (tabCloudRef && isSameCloudRef(tabCloudRef, getCloudRef(r))) ||
             r.id === targetTab.docId ||
             r.id === candidateId ||
             r.id === `draft:${targetTab.docId}` ||
@@ -587,12 +634,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         );
         if (match) {
           const fullDoc = await getDocumentFullData(match.id);
+          const matchRef = getCloudRef(match);
           targetDoc = {
             ...(targetDoc || {}),
             title: match.title,
             content: fullDoc?.content || match.content || '',
             storedInDb: false,
             oneDriveItemId: match.oneDriveItemId,
+            cloudProvider: matchRef?.provider ?? null,
+            cloudItemId: matchRef?.itemId ?? null,
             lastSavedAt: match.lastSavedAt,
             isDirty: targetTab.isDirty,
             revision: fullDoc?.revision ?? match.revision ?? targetDoc?.revision ?? 0,
@@ -631,6 +681,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         title: targetTab.title,
         content: '',
         oneDriveItemId: targetTab.oneDriveItemId || null,
+        cloudProvider: tabCloudRef?.provider ?? null,
+        cloudItemId: tabCloudRef?.itemId ?? null,
         lastSavedAt: null,
         isDirty: targetTab.isDirty,
         revision: 0,
@@ -710,6 +762,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         title: nextTab.title,
         content: '',
         oneDriveItemId: nextTab.oneDriveItemId || null,
+        cloudProvider: nextTab.cloudProvider ?? (nextTab.oneDriveItemId ? 'onedrive' : null),
+        cloudItemId: nextTab.cloudItemId ?? nextTab.oneDriveItemId ?? null,
         lastSavedAt: null,
         isDirty: nextTab.isDirty,
         revision: 0,
@@ -802,14 +856,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else {
       set({ tabs: nextTabs });
 
-      // Se renomeou uma aba em segundo plano conectada ao OneDrive e está online, sincroniza o nome no OneDrive
+      // Se renomeou uma aba em segundo plano conectada à nuvem e está online, sincroniza o nome no provedor
+      const targetCloudRef = getCloudRef(targetTab);
       if (
-        targetTab?.oneDriveItemId &&
+        targetCloudRef &&
         typeof navigator !== 'undefined' &&
-        navigator.onLine &&
-        typeof renameOneDriveFile === 'function'
+        navigator.onLine
       ) {
-        renameOneDriveFile(targetTab.oneDriveItemId, finalTitle)
+        const adapter = getCloudProvider(targetCloudRef.provider);
+        adapter
+          .renameFile(targetCloudRef.itemId, finalTitle)
           .then(async (renamedItem) => {
             const resolvedName = renamedItem.name || finalTitle;
             const currentTabs = get().tabs.map((t) => {
@@ -1156,6 +1212,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       saveLocalDocument(updated);
 
       let updatedTabs = state.tabs;
+      const updatedCloudRef = getCloudRef(updated);
       if (state.activeTabId) {
         updatedTabs = state.tabs.map((t) =>
           t.id === state.activeTabId
@@ -1166,6 +1223,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 isDirty: updated.isDirty,
                 docId: updated.docId || t.docId,
                 oneDriveItemId: updated.oneDriveItemId !== undefined ? updated.oneDriveItemId : t.oneDriveItemId,
+                cloudProvider: updatedCloudRef?.provider ?? null,
+                cloudItemId: updatedCloudRef?.itemId ?? null,
                 fileHandle: state.fileHandle,
                 snapshot: updated,
               }
@@ -1179,6 +1238,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           isDirty: updated.isDirty,
           docId: updated.docId || 'doc-initial',
           oneDriveItemId: updated.oneDriveItemId,
+          cloudProvider: updatedCloudRef?.provider ?? null,
+          cloudItemId: updatedCloudRef?.itemId ?? null,
           fileHandle: state.fileHandle,
           groupId: null,
           snapshot: updated,
@@ -1318,9 +1379,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       if (!fullData || !fullData.content) {
         const recents = await getRecentDocuments();
+        const docCloudRef = getCloudRef(doc);
         const match = recents.find(
           (r) =>
-            (doc.oneDriveItemId && r.oneDriveItemId === doc.oneDriveItemId) ||
+            (docCloudRef && isSameCloudRef(docCloudRef, getCloudRef(r))) ||
             r.id === doc.docId ||
             r.id === directId ||
             (doc.docId && (r.id === `draft:${doc.docId}` || r.id === `file:${doc.docId}`)) ||
@@ -1443,21 +1505,44 @@ export const useAppStore = create<AppState>((set, get) => ({
   // Sync & Cloud
   syncStatus: 'idle',
   setSyncStatus: (status) => set({ syncStatus: status }),
+  cloudAccounts: { googledrive: null, onedrive: null },
+  cloudAuthStatus: { googledrive: 'disconnected', onedrive: 'disconnected' },
+  setCloudAccount: (provider, profile, authStatus) =>
+    set((state) => {
+      const nextStatus: CloudAuthStatus = authStatus ?? (profile ? 'connected' : 'disconnected');
+      return {
+        cloudAccounts: { ...state.cloudAccounts, [provider]: profile },
+        cloudAuthStatus: { ...state.cloudAuthStatus, [provider]: nextStatus },
+        ...(provider === 'onedrive' ? { userProfile: profile } : {}),
+      };
+    }),
+  setCloudAuthStatus: (provider, status) =>
+    set((state) => ({
+      cloudAuthStatus: { ...state.cloudAuthStatus, [provider]: status },
+    })),
   userProfile: null,
-  setUserProfile: (profile) => set({ userProfile: profile }),
+  setUserProfile: (profile) =>
+    set((state) => ({
+      userProfile: profile,
+      cloudAccounts: { ...state.cloudAccounts, onedrive: profile },
+      cloudAuthStatus: {
+        ...state.cloudAuthStatus,
+        onedrive: profile ? 'connected' : 'disconnected',
+      },
+    })),
   syncNotification: null,
   setSyncNotification: (msg) => set({ syncNotification: msg }),
   cloudConflict: null,
   setCloudConflict: (conflict) => set({ cloudConflict: conflict }),
 
-  syncOneDriveFileRenamed: async (itemId: string, updatedItem: OneDriveItem) => {
+  syncCloudFileRenamed: async (provider: CloudProviderId, itemId: string, updatedItem: CloudItem) => {
     const state = get();
-    const isDocMatch = state.document?.oneDriveItemId === itemId;
-    const hasTabMatch = state.tabs.some((t) => t.oneDriveItemId === itemId);
+    const targetRef = { provider, itemId };
+    const isDocMatch = isSameCloudRef(getCloudRef(state.document), targetRef);
+    const hasTabMatch = state.tabs.some((t) => isSameCloudRef(getCloudRef(t), targetRef));
 
     if (!isDocMatch && !hasTabMatch) {
-      // Se apenas estiver no histórico de recentes
-      const inRecent = state.recentDocuments.find((r) => r.oneDriveItemId === itemId);
+      const inRecent = state.recentDocuments.find((r) => isSameCloudRef(getCloudRef(r), targetRef));
       if (inRecent) {
         await saveRecentDocument({
           ...inRecent,
@@ -1483,7 +1568,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const nextTabs = state.tabs.map((t) => {
-      if (t.oneDriveItemId !== itemId) return t;
+      if (!isSameCloudRef(getCloudRef(t), targetRef)) return t;
       const updatedSnap = t.snapshot
         ? {
             ...t.snapshot,
@@ -1505,8 +1590,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     persistTabsSession(get().activeTabId, nextTabs, get().tabGroups);
 
-    // Atualiza histórico de recentes se o item estiver lá
-    const targetRecent = state.recentDocuments.find((r) => r.oneDriveItemId === itemId);
+    const targetRecent = state.recentDocuments.find((r) => isSameCloudRef(getCloudRef(r), targetRef));
     if (targetRecent) {
       await saveRecentDocument({
         ...targetRecent,
@@ -1519,41 +1603,41 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  detachDeletedOneDriveItems: async (deletedIds: string[]) => {
+  detachDeletedCloudItems: async (provider: CloudProviderId, deletedIds: string[]) => {
     if (!deletedIds || deletedIds.length === 0) return;
 
     const deletedSet = new Set(deletedIds);
     for (const id of deletedIds) {
-      await deleteRecentFromDb('onedrive:' + id).catch(() => {});
+      await deleteRecentFromDb(getCloudDocId(provider, id)).catch(() => {});
     }
 
     const state = get();
     let nextDoc = state.document;
-    if (nextDoc?.oneDriveItemId && deletedSet.has(nextDoc.oneDriveItemId)) {
+    const docRef = getCloudRef(nextDoc);
+    if (docRef && docRef.provider === provider && deletedSet.has(docRef.itemId) && nextDoc) {
       nextDoc = {
         ...nextDoc,
-        oneDriveItemId: null,
-        cloudETag: null,
-        cloudLastModified: null,
+        ...clearCloudRef(),
         isDirty: true,
       };
       saveLocalDocument(nextDoc);
     }
 
     const nextTabs = state.tabs.map((t) => {
-      if (!t.oneDriveItemId || !deletedSet.has(t.oneDriveItemId)) return t;
+      const tabRef = getCloudRef(t);
+      if (!tabRef || tabRef.provider !== provider || !deletedSet.has(tabRef.itemId)) return t;
       const updatedSnap = t.snapshot
         ? {
             ...t.snapshot,
-            oneDriveItemId: null,
-            cloudETag: null,
-            cloudLastModified: null,
+            ...clearCloudRef(),
             isDirty: true,
           }
         : undefined;
       return {
         ...t,
         oneDriveItemId: null,
+        cloudProvider: null,
+        cloudItemId: null,
         isDirty: true,
         snapshot: updatedSnap,
       };
@@ -1569,6 +1653,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ recentDocuments: refreshedRecents });
   },
 
+  syncOneDriveFileRenamed: async (itemId: string, updatedItem: OneDriveItem) => {
+    await get().syncCloudFileRenamed('onedrive', itemId, updatedItem);
+  },
+
+  detachDeletedOneDriveItems: async (deletedIds: string[]) => {
+    await get().detachDeletedCloudItems('onedrive', deletedIds);
+  },
+
   // File Handle for Direct Overwrite Saving
   fileHandle: null,
   setFileHandle: (handle) => set({ fileHandle: handle }),
@@ -1581,11 +1673,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       modalHistory: [],
     }),
   isOneDriveModalOpen: false,
+  isGoogleDriveModalOpen: false,
+  cloudModalProvider: 'googledrive',
   oneDriveModalMode: 'open',
   oneDriveSuccessAction: null,
   setIsOneDriveModalOpen: (open, mode = 'open', successAction = null) =>
     set((state) => ({
       isOneDriveModalOpen: open,
+      isGoogleDriveModalOpen: false,
+      cloudModalProvider: open ? 'onedrive' : state.cloudModalProvider,
+      oneDriveModalMode: open ? mode : state.oneDriveModalMode,
+      oneDriveSuccessAction: open ? successAction : null,
+      modalHistory: [],
+    })),
+  setIsCloudModalOpen: (open, provider = 'googledrive', mode = 'open', successAction = null) =>
+    set((state) => ({
+      isGoogleDriveModalOpen: open && provider === 'googledrive',
+      isOneDriveModalOpen: open && provider === 'onedrive',
+      cloudModalProvider: open ? provider : state.cloudModalProvider,
       oneDriveModalMode: open ? mode : state.oneDriveModalMode,
       oneDriveSuccessAction: open ? successAction : null,
       modalHistory: [],
@@ -1652,6 +1757,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 function getActiveModalEntry(state: AppState): ModalHistoryEntry | null {
   if (state.isRecentModalOpen) return { modal: 'recent' };
   if (state.isSettingsModalOpen) return { modal: 'settings' };
+  if (state.isGoogleDriveModalOpen) {
+    return {
+      modal: 'googledrive',
+      mode: state.oneDriveModalMode,
+      successAction: state.oneDriveSuccessAction,
+    };
+  }
   if (state.isOneDriveModalOpen) {
     return {
       modal: 'onedrive',
@@ -1669,14 +1781,18 @@ function buildModalStateForEntry(
   entry: ModalHistoryEntry | null,
   prevOneDriveMode: 'open' | 'save_as'
 ) {
+  const isCloudEntry = entry?.modal === 'onedrive' || entry?.modal === 'googledrive';
   return {
     isOpenSourceModalOpen: entry?.modal === 'open_source',
     isSaveDestinationModalOpen: entry?.modal === 'save_destination',
     isOneDriveModalOpen: entry?.modal === 'onedrive',
+    isGoogleDriveModalOpen: entry?.modal === 'googledrive',
+    ...(entry?.modal === 'googledrive' ? { cloudModalProvider: 'googledrive' as CloudProviderId } : {}),
+    ...(entry?.modal === 'onedrive' ? { cloudModalProvider: 'onedrive' as CloudProviderId } : {}),
     isSettingsModalOpen: entry?.modal === 'settings',
     isRecentModalOpen: entry?.modal === 'recent',
     isInstallModalOpen: entry?.modal === 'install',
-    oneDriveModalMode: entry?.modal === 'onedrive' ? entry.mode : prevOneDriveMode,
-    oneDriveSuccessAction: entry?.modal === 'onedrive' ? entry.successAction ?? null : null,
+    oneDriveModalMode: isCloudEntry ? entry.mode : prevOneDriveMode,
+    oneDriveSuccessAction: isCloudEntry ? entry.successAction ?? null : null,
   };
 }

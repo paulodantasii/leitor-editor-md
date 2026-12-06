@@ -1,23 +1,24 @@
 # Leitor & Editor de Markdown PWA
 
-Aplicação web progressiva (PWA) de alta performance desenvolvida para leitura, estudo e edição de documentos Markdown jurídicos e textos normativos estruturados, com grifos multicor persistentes, sincronização com Microsoft OneDrive, edição local nativa (File System Access API) e sistema de salvamento resiliente baseado em arquitetura por documento.
+Aplicação web progressiva (PWA) de alta performance desenvolvida para leitura, estudo, grifos multicor e edição de documentos Markdown jurídicos e textos estruturados, com sincronização bidirecional resiliente para **Google Drive**, **Microsoft OneDrive** e arquivos locais (**File System Access API**).
 
 ---
 
-## 1. Arquitetura do Sistema e Fluxo de Dados (v2)
+## 1. Arquitetura do Sistema e Fluxo de Dados
 
 ```
 +-------------------------------------------------------------------------------+
 |                                 TiptapEditor                                  |
-|            (ProseMirror, Extensões Customizadas de Grifos e Tipografia)       |
+|     (ProseMirror, Grifos Multicor, Comentários e Serialização Incremental)    |
 +---------------------------------------+---------------------------------------+
                                         |
                             updateDocumentContent / revision++
                                         v
 +-------------------------------------------------------------------------------+
 |                          Zustand Store (useAppStore)                          |
-|  - document: DocumentState | null        - syncStatus: SyncStatus             |
-|  - revision, draftRevision, sourceRevision  - recentDocuments: RecentItem[]   |
+|  - document: DocumentState | null        - tabs / tabGroups / activeTabId     |
+|  - cloudAccounts / cloudAuthStatus       - syncStatus: SyncStatus             |
+|  - revision, draftRevision, sourceRevision                                    |
 +-------------------+-----------------------------------+-----------------------+
                     |                                   |
          saveCoordinator.saveDraft()           saveCoordinator.save()
@@ -25,114 +26,139 @@ Aplicação web progressiva (PWA) de alta performance desenvolvida para leitura,
                     v                                   v
 +---------------------------------------+   +-----------------------------------+
 |        IndexedDB (idb-keyval)         |   | Destinos Permanentes:             |
-| - Chaves individuais: doc:<id>        |   | 1. OneDrive (Microsoft Graph API) |
-| - Índice leve: leitor_md_recents_v2   |   |    - If-Match / eTag (HTTP 412)   |
-| - Descarte seguro: rascunhos protegidos|  |    - Auto-renomear: nome (1).md   |
-| - Fallback de backup: LocalStorage    |   | 2. Arquivo Local (FS Access API)  |
-+---------------------------------------+   |    - Sobrescrita com createWritable|
+| - Documento integral: doc:<id>        |   | 1. Multi-Nuvem (src/services/cloud)|
+| - Cofre de versões: doc_versions:<id> |   |    - cloudRegistry + cloudHttpClient|
+| - Índice leve: leitor_md_recents_...  |   |    - Google Drive API v3 (GIS)    |
+| - Backup de índice no localStorage    |   |    - OneDrive / Graph API (MSAL)  |
++---------------------------------------+   | 2. Arquivo Local (FS Access API)  |
+                                            |    - Sobrescrita com createWritable|
                                             +-----------------------------------+
 ```
 
 ---
 
-## 2. Sistema de Salvamento e Coordenador Central (`saveCoordinator`)
+## 2. Integração Multi-Nuvem (Google Drive & OneDrive)
 
-O salvamento na versão 2 é centralizado no serviço `saveCoordinator.ts`:
+O aplicativo suporta **Google Drive** e **Microsoft OneDrive** simultaneamente, com contas, tokens e histórico de pastas independentes:
 
-1. **Fila Serializada e Coalescência**:
-   - Garante que apenas uma gravação física (OneDrive ou arquivo local) ocorra por vez.
-   - Requisições concorrentes ou edições durante o envio são coalescidas em uma única gravação subsequente contendo a versão mais fresca do documento.
+### Camada de Conexão Resiliente (`src/services/cloud/`)
+- **`cloudHttpClient.ts`**: motor HTTP compartilhado com timeout via `AbortController` (20 s para metadados/listagem e 45 s para upload/download), retry com backoff exponencial + *jitter* (respeitando `Retry-After` em HTTP `429` e erros `5xx`/rede), recuperação automática de HTTP `401` (*single-flight*) e extração de mensagens JSON reais mesmo em respostas HTTP/2 sem `statusText`.
+- **`cloudRegistry.ts` & `cloudRef.ts`**: registro unificado de adaptadores (`googledrive` e `onedrive`) com retrocompatibilidade integral para documentos legados vinculados via `oneDriveItemId`.
+- **Proteção contra Pop-ups em Segundo Plano**: operações automáticas (`interactive: false`) nunca disparam pop-ups bloqueáveis pelo navegador. Quando um token expira, a sessão passa para `expired` e exibe um botão clicável **`Sessão expirada — reconectar`** no cabeçalho.
+
+### Explorador Unificado (`CloudBrowserModal`)
+- Seletor rápido **Google Drive | OneDrive** no cabeçalho com histórico de pastas independente.
+- Navegação por pastas com paginação completa (`nextPageToken` no Google Drive / `@odata.nextLink` no OneDrive), ordenação (A–Z, Z–A, mais recentes) e busca local ou global em toda a nuvem.
+- Gerenciamento completo de arquivos e pastas: criar pasta (sem duplicatas), renomear inline (sincronizando abas abertas e histórico), mover individualmente ou em lote (com proteção contra ciclos em subpastas), duplicar/copiar arquivos e exclusão reversível para a **Lixeira**.
+- **Resolução Automática de Nomes**: ao salvar um novo arquivo, colisões na pasta de destino são resolvidas automaticamente com sufixo numérico (`nome (1).md`, `nome (2).md`).
+
+### Configuração de Credenciais (Client ID)
+Você pode configurar os Client IDs diretamente em **Configurações** (com botão **Copiar** em 1 clique para a Origem JavaScript / URI de Redirecionamento) ou por variáveis de ambiente (`.env`):
+- **Google Drive (`VITE_GOOGLE_CLIENT_ID`)**: no [Google Cloud Console](https://console.cloud.google.com/), ative a **Google Drive API**, configure a tela de consentimento OAuth (adicionando seu e-mail em *Usuários de teste* se estiver em modo Teste) e crie um **ID do cliente OAuth 2.0 (Aplicativo da Web)** informando apenas a origem do site (ex.: `https://usuario.github.io` ou `http://localhost:3000`).
+- **OneDrive (`VITE_AZURE_CLIENT_ID`)**: no portal **Microsoft Entra ID (Azure AD)**, registre um aplicativo SPA com a URI de redirecionamento exibida em **Configurações**.
+
+---
+
+## 3. Salvamento, Sincronização Bidirecional e Conflitos
+
+### Coordenador Central (`saveCoordinator.ts`)
+1. **Fila Serializada e Coalescência**: garante no máximo uma gravação física por vez; edições feitas durante o envio são coalescidas em uma única gravação subsequente com o conteúdo mais recente.
 2. **Revisões Monotônicas**:
-   - `revision`: Contador estritamente crescente a cada alteração feita pelo usuário.
-   - `sourceRevision`: Última revisão confirmada gravada no destino permanente (OneDrive ou arquivo em disco).
-   - `draftRevision`: Última revisão gravada no cache/IndexedDB deste navegador.
-   - `isDirty`: Verdadeiro sempre que `revision > sourceRevision`.
-3. **Detecção e Resolução de Conflitos**:
-   - **OneDrive**: Gravações enviam o header `If-Match: <cloudETag>`. Se o arquivo foi modificado na nuvem em outro dispositivo, a API retorna `412 Precondition Failed` e o app abre o `CloudConflictModal` para o usuário escolher entre manter a versão local ou substituir pela da nuvem.
-   - **Arquivo Local**: Inspeciona `existingFile.lastModified` antes de invocar `createWritable()`, detectando alterações feitas em outros editores no computador.
+   - `revision`: incrementada a cada alteração no editor ou título.
+   - `sourceRevision`: última revisão confirmada no destino permanente (Google Drive, OneDrive ou arquivo local).
+   - `draftRevision`: última revisão confirmada no cache local (IndexedDB).
+   - `isDirty`: verdadeiro sempre que `revision > sourceRevision`.
+3. **Sincronização Bidirecional (Pull & Push)**:
+   - Se o documento está sem alterações locais (`!isDirty`), o comando **Sincronizar** (`Ctrl+S` / `Cmd+S`) verifica e puxa a versão mais recente da fonte (**Pull**).
+   - Se há alterações locais (`isDirty`), envia as mudanças para a fonte (**Push**), preservando o novo `eTag` mesmo em caso de falha parcial ao renomear.
+4. **Detecção e Resolução de Conflitos (`CloudConflictModal`)**:
+   - **Google Drive**: compara `version` e `md5Checksum` remotos antes de sobrescrever (`412`).
+   - **OneDrive**: envia `If-Match: <cloudETag>` para detectar alteração remota (`412 Precondition Failed`).
+   - **Arquivo Local**: verifica `existingFile.lastModified` antes de gravar com `createWritable()`.
+   - Em qualquer conflito, o `CloudConflictModal` permite carregar a versão da nuvem/disco, baixar uma cópia local antes de aceitar ou manter as alterações locais.
+
+### Política de Salvamento Automático (`useAutoSaveAndSync.ts`)
+- **Debounce Inteligente**: `1,5 s` após grifos no Modo Leitura; `3 s` após pausa na digitação no Modo Edição; `1,2 s` para confirmar rascunhos locais no IndexedDB.
+- **Max-Wait de 30 s**: durante digitação contínua, força gravação periódica a cada 30 segundos.
+- **Flush em Eventos de Saída**: `visibilitychange`, `pagehide` e `beforeunload` descarregam edições pendentes imediatamente.
+- **Retentativas e Polling Ativo**: falhas de rede sofrem backoff progressivo (`5 s` → `15 s` → `60 s`) e sincronizam ao voltar online; enquanto o documento em nuvem está aberto, um polling a cada `10 s` (com proteção contra *race conditions* pós-download) mantém a cópia sincronizada e pausa automaticamente se a sessão expirar.
+- **Toggle Global**: a **Sincronização Automática** pode ser ativada/desativada em **Configurações**.
 
 ---
 
-## 3. Política de Salvamento Automático (Autosave)
+## 4. Abas, Grupos, Tela Inicial e Destinos
 
-Monitorado continuamente pelo hook `useAutoSaveAndSync.ts`:
-
-- **Debounce Idle de 3 segundos**: Dispara o salvamento 3 segundos após o usuário parar de digitar.
-- **Max-Wait de 30 segundos**: Em digitação ininterrupta, força a gravação a cada 30 segundos para evitar acúmulo de risco.
-- **Flush Imediato em Eventos de Saída**: Eventos de perda de foco (`blur`), mudança de visibilidade (`visibilitychange`) e descarregamento da página (`pagehide` / `beforeunload`) forçam a serialização e gravação imediata no cache local e no destino.
-- **Retentativas com Backoff Progressivo**: Falhas de rede sofrem retry automático com intervalos de 5 s, 15 s e 60 s (o último intervalo se repete). Ao restabelecer a conexão (`online`), o app sincroniza imediatamente as alterações pendentes.
-
----
-
-## 4. Ciclo de Vida do Documento e "Salvar e Fechar"
-
-1. **Estado `document: DocumentState | null` e Tela Inicial (`HomeScreen`)**:
-   - O aplicativo suporta o estado limpo sem documento aberto.
-   - Quando `document === null`, exibe a `HomeScreen` com cartões de ação rápida (Continuar Último, Abrir Arquivo, OneDrive e Novo Documento) e a grade dos 30 documentos recentes em cache.
-2. **Botão Fechar (`X`) no Header**:
-   - Menu dropdown com duas opções:
-     - **Salvar e Fechar (Padrão)**: Garante a gravação no destino permanente ou rascunho e fecha para a tela inicial.
-     - **Fechar sem salvar**: Pede confirmação apenas se houver alterações não salvas (`isDirty === true`).
-3. **Documentos Efêmeros**:
-   - Novos documentos em branco (`Sem Título.md`) permanecem efêmeros em memória. Se forem fechados sem digitação de conteúdo significativo, são descartados sem poluir o histórico ou criar arquivos vazios.
-4. **Fechamento de Rascunhos (`CloseDraftModal`)**:
-   - Se um documento sem fonte vinculada for fechado, o modal permite:
-     - *Salvar no OneDrive*: Abre em modo "Salvar como" e fecha logo após a confirmação.
-     - *Salvar no Dispositivo*: Dispara o seletor nativo do sistema e fecha após salvar.
-     - *Fechar mantendo como Rascunho*: Mantém o documento no cache local com o selo **Rascunho** sem nenhuma perda.
-5. **Aba Início (Nova Aba)**:
-   - O botão **+** da barra de abas abre a aba **Início** (tela inicial). Existe no máximo uma aba Início por vez; ao escolher qualquer opção na Home (cartões rápidos, Recentes, etc.), ela é convertida diretamente na aba de documento correspondente. O botão "Novo" do menu e o card "Novo Documento" continuam criando um arquivo em branco.
+- **Barra de Abas (`TabBar`)**: múltiplas abas simultâneas, grupos coloridos e recolhíveis, reorganização por *drag & drop* (mouse e toque no iPad), renomeação inline com sincronização na nuvem e botão **+** abrindo a aba `Nova guia` (Tela Inicial).
+- **Tela Inicial (`HomeScreen`)**:
+  - **Abrir Arquivo (`OpenSourceModal`)**: escolha direta entre **Google Drive**, **OneDrive** ou **Dispositivo**.
+  - **Novo Documento**: cria folha em branco efêmera (`Sem Título.md`), que não polui o histórico se fechada sem conteúdo.
+- **Menu de Destino (`SaveDestinationModal`)**: ao salvar um rascunho sem vínculo (`Ctrl+S` / **Sincronizar**), permite escolher entre **Google Drive**, **OneDrive** ou **Dispositivo**, destacando a última opção usada.
+- **Guarda de Fechamento (`UnsavedChangesModal`)**: ao fechar uma aba com alterações não salvas, oferece salvar antes de prosseguir ou descartar.
 
 ---
 
-## 5. Salvar como no OneDrive e Menu de Destino
+## 5. Cofre de Backups e Regra de Descarte Seguro
 
-1. **Menu de Destino de Salvamento (`SaveDestinationModal`)**:
-   - Ao clicar em **Salvar** ou pressionar **`Ctrl+S` / `Cmd+S`** em um documento sem arquivo vinculado, abre o menu de destino para escolher entre **Salvar no OneDrive** e **Salvar no Dispositivo**.
-   - Lembra o último destino selecionado em `localStorage` e destaca com o selo *"Último usado"*.
-2. **Navegação e Resolução Automática de Nomes**:
-   - O `OneDriveModal` no modo `save_as` permite navegar por pastas e editar o nome do arquivo.
-   - Se o nome já existir na pasta, calcula o próximo nome livre com parênteses: `nome (1).md`, `nome (2).md` (evitando o formato nativo do Graph `nome 1.md`), com retentativa automática em caso de corrida (`409 Conflict`).
-   - O documento é promovido no IndexedDB (removendo a chave `draft:<id>` anterior e criando `onedrive:<newItemId>`).
-
----
-
-## 6. Regra de Remoção Segura do Histórico (Cota de 30 Documentos)
-
-Um rascunho existe exclusivamente no navegador do usuário. Para evitar perda irreversível de texto ao atingir o limite de 30 itens:
-
-1. **Prioridade de Descarte**: O item mais antigo que possua **fonte permanente** (OneDrive ou arquivo em disco) e esteja sincronizado é o primeiro a ser descarregado do cache. O arquivo original na nuvem/disco permanece 100% preservado.
-2. **Proteção de Pendências**: Itens com alterações locais pendentes de envio (`draftRevision > sourceRevision`) **nunca são excluídos**.
-3. **Proteção Total de Rascunhos**: Se todos os 30 documentos forem rascunhos, o sistema não apaga nenhum rascunho silenciosamente e avisa o usuário.
+Acessível via **Configurações → Ver Backups** (`RecentDocumentsModal`):
+- **Armazenamento por Documento**: conteúdo integral em `doc:<id>` e histórico em `doc_versions:<id>` no IndexedDB (até **30 documentos** × até **10 versões** cada).
+- **Trava Anti-Apagão**: quedas bruscas de conteúdo (`> 70%` ou texto vazio) preservam automaticamente a versão íntegra anterior no cofre.
+- **Regra de Descarte Seguro (Cota de 30 itens)**:
+  1. Itens sincronizados com fonte permanente (**Google Drive**, **OneDrive** ou **Arquivo Local**) saem do cache local primeiro; o arquivo original na nuvem/disco permanece intacto.
+  2. Itens com alterações locais pendentes nunca são removidos.
+  3. Rascunhos locais sem fonte permanente nunca são apagados silenciosamente.
 
 ---
 
-## 7. Indicador de Status Único no Header
+## 6. Leitura, Grifos, Edição e Atalhos
 
-Substitui o antigo ponto âmbar isolado e textos estáticos por um indicador dinâmico e contextual:
+- **Grifos Multicor e Comentários**: 8 cores configuráveis, comentários anexados por grifo e botão no cabeçalho para copiar todos os comentários de uma vez.
+- **Seletor Flutuante de Grifos (`HighlightPopover`)**: desacoplado de `<BubbleMenu>` / `tippy.js` para consistência total entre desktop (Windows) e toque (iPad). Consulte [`docs/HIGHLIGHT_POPOVER_GOTCHAS.md`](./docs/HIGHLIGHT_POPOVER_GOTCHAS.md) antes de alterar comportamentos de grifos ou popovers.
+- **Navegação e Produtividade**:
+  - **Sumário Contextual (`DocumentOutlineBar`)**: breadcrumb de títulos (`H1 > H2 > H3`) com navegação rápida e rolagem automática.
+  - **Barra de Leitura (`ReadingStatusBar`)**: progresso de leitura, contagem de palavras/grifos e ritmo adaptativo ou WPM fixo.
+  - **Localizar & Substituir (`FindReplaceBar`)**: busca e substituição em tempo real tanto no modo visual quanto no código-fonte.
+  - **Modo Código-Fonte**: editor Markdown bruto com sincronização bidirecional de rolagem (`sourceScrollSyncService`) e serialização incremental (`incrementalMarkdownSerializer`).
+  - **Exportação**: download em `.md` e impressão/exportação em PDF.
 
-- `Editando…`: Alterações locais em andamento.
-- `Rascunho salvo neste navegador`: Documento seguro no cache IndexedDB local.
-- `Salvando…`: Gravação em andamento na nuvem ou no arquivo local.
-- `Salvo no OneDrive às HH:MM`: Confirmação com horário do último salvamento na nuvem.
-- `Salvo no arquivo às HH:MM`: Confirmação com horário da gravação no disco local.
-- `Pendente (offline)`: Alterações salvas no navegador aguardando retorno da internet.
-- `Conflito`: Alerta visual indicando alteração remota/externa para resolução.
-- `Erro — tentar novamente`: Botão interativo que permite tentar a gravação novamente com um clique.
-
----
-
-## 8. Seletor Flutuante de Grifos (`HighlightPopover`) e Gotchas
-
-O seletor flutuante de cores e comentários no Modo Leitura / Modo Grifar foi desacoplado do `<BubbleMenu>` / `tippy.js` para eliminar inconsistências de `mousedown` vs `selectionchange` no desktop mantendo 100% de fluidez no iPad:
-
-- **Arquitetura:** `highlightPopoverGeometry.ts` (geometria pura, resolução de alvos e transações) + `useHighlightPopoverController.ts` (estado próprio e eventos PC/touch) + `FloatingHighlightPopover.tsx` (Portal `position: fixed`).
-- **Documentação obrigatória e armadilhas (*gotchas*):** consulte [`docs/HIGHLIGHT_POPOVER_GOTCHAS.md`](./docs/HIGHLIGHT_POPOVER_GOTCHAS.md) antes de alterar qualquer comportamento de grifos ou popovers no editor.
+| Atalho | Ação |
+| :--- | :--- |
+| `Ctrl+S` / `Cmd+S` | Salvar / Sincronizar documento ativo (ou escolher destino) |
+| `Ctrl+F` / `Ctrl+H` | Abrir Localizar / Substituir |
+| `G` | Alternar Modo Grifar (fora de campos de texto) |
+| `J` | Rolar até o último grifo |
+| `K` | Rolar até o último comentário |
+| `Esc` | Fechar seletor/modal/busca ativa |
 
 ---
 
-## 9. Scripts e Desenvolvimento
+## 7. Indicadores de Status no Header
 
+O indicador no canto superior esquerdo do `Header` reflete em tempo real o estado do documento ativo:
+- `Editando…`: alterações locais em andamento.
+- `Sincronizando…`: leitura ou gravação em andamento na nuvem/arquivo local.
+- `Sincronizado no Google Drive`: sincronizado com o Google Drive (com horário).
+- `Sincronizado no OneDrive`: sincronizado com o OneDrive (com horário).
+- `Sincronizado no arquivo`: sincronizado com arquivo local via File System Access API.
+- `Rascunho salvo`: documento armazenado no cache local (IndexedDB).
+- `Não sincronizado`: alterações pendentes com Sincronização Automática desativada (clique para sincronizar).
+- `Pendente (offline)`: alterações salvas localmente aguardando conexão.
+- `Sessão expirada — reconectar`: botão interativo em 1 clique para renovar a autenticação e retomar a sincronização.
+- `Conflito`: alteração remota/externa detectada.
+- `Erro — repetir`: botão interativo para tentar sincronizar novamente.
+
+---
+
+## 8. PWA, Deploy e Desenvolvimento
+
+### PWA e Atualização Zero-Stale
+- Service Worker em [`public/sw.js`](./public/sw.js) com estratégia *network-first* para navegação HTML (ignorando APIs e domínios de autenticação Google/Microsoft) e cache busting por `BUILD_ID` (`version.json`).
+- Opção **Recarregar App** em **Configurações** limpa caches estáticos preservando documentos salvos no IndexedDB.
+- Workflow de deploy para GitHub Pages em [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) via disparo manual (`workflow_dispatch`).
+
+### Variáveis de Ambiente (Opcional)
+Veja [`.env.example`](./.env.example). Nenhuma variável é obrigatória no build — as chaves também podem ser configuradas na interface do aplicativo em **Configurações**.
+
+### Scripts (Windows PowerShell)
 No ambiente Windows PowerShell, utilize sempre `npm.cmd`:
 
 ```powershell
@@ -142,9 +168,15 @@ npm.cmd install
 # Iniciar servidor de desenvolvimento (Vite)
 npm.cmd run dev
 
+# Checagem de tipos TypeScript
+npm.cmd run lint
+
 # Executar suíte de testes unitários (Vitest)
 npm.cmd test
 
 # Compilar para produção (TypeScript + Vite)
 npm.cmd run build
+
+# Visualizar build de produção localmente
+npm.cmd run preview
 ```

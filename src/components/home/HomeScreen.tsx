@@ -142,6 +142,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isOverlay = false, onClo
     handleFinishAction();
   };
 
+  const handleOpenGoogleDrive = () => {
+    navigateToModal({ modal: 'googledrive', mode: 'open' });
+    handleFinishAction();
+  };
+
   const content = (
     <div className={`w-full max-w-5xl mx-auto flex flex-col items-center text-center ${
       isOverlay
@@ -159,7 +164,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isOverlay = false, onClo
         Leitor & Editor de Markdown
       </h1>
       <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mb-4 sm:mb-5 max-w-lg leading-relaxed">
-        Ambiente moderno para leitura com grifos coloridos, edição rica e sincronização contínua com OneDrive e arquivos locais.
+        Ambiente moderno para leitura com grifos coloridos, edição rica e sincronização contínua com Google Drive, OneDrive e arquivos locais.
       </p>
 
       {/* Primary Action Cards Grid */}
@@ -179,7 +184,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isOverlay = false, onClo
               Abrir Arquivo
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
-              Carregar do dispositivo ou do OneDrive
+              Carregar do dispositivo, Google Drive ou OneDrive
             </p>
           </div>
 
@@ -232,6 +237,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isOverlay = false, onClo
         onClose={() => setIsOpenSourceModalOpen(false)}
         onOpenFromLocal={handleOpenFileClick}
         onOpenFromOneDrive={handleOpenOneDrive}
+        onOpenFromGoogleDrive={handleOpenGoogleDrive}
       />
     </div>
   );

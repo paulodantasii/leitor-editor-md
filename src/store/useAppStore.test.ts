@@ -991,4 +991,27 @@ describe('Pilha de Navegação de Modais', () => {
     expect(state.isSettingsModalOpen).toBe(true);
     expect(state.modalHistory).toEqual([]);
   });
+
+  it('suporta contas independentes Google Drive e OneDrive e navegação para modal googledrive', () => {
+    useAppStore.getState().setCloudAccount('googledrive', { name: 'João', email: 'joao@gmail.com' }, 'connected');
+    useAppStore.getState().setCloudAccount('onedrive', { name: 'Maria', email: 'maria@outlook.com' }, 'expired');
+
+    let state = useAppStore.getState();
+    expect(state.cloudAccounts.googledrive?.email).toBe('joao@gmail.com');
+    expect(state.cloudAuthStatus.googledrive).toBe('connected');
+    expect(state.cloudAccounts.onedrive?.email).toBe('maria@outlook.com');
+    expect(state.cloudAuthStatus.onedrive).toBe('expired');
+    expect(state.userProfile?.email).toBe('maria@outlook.com');
+
+    useAppStore.getState().setIsOpenSourceModalOpen(true);
+    useAppStore.getState().navigateToModal({ modal: 'googledrive', mode: 'open' });
+    state = useAppStore.getState();
+    expect(state.isGoogleDriveModalOpen).toBe(true);
+    expect(state.isOneDriveModalOpen).toBe(false);
+    expect(state.cloudModalProvider).toBe('googledrive');
+
+    expect(useAppStore.getState().goBackModal()).toBe(true);
+    expect(useAppStore.getState().isOpenSourceModalOpen).toBe(true);
+    expect(useAppStore.getState().isGoogleDriveModalOpen).toBe(false);
+  });
 });

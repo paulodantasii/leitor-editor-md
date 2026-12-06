@@ -1,31 +1,35 @@
 import React, { useEffect, useState } from 'react';
-import { Cloud, Folder, Save, Sparkles } from 'lucide-react';
+import { Cloud, Folder, HardDrive, Save, Sparkles } from 'lucide-react';
 import { MiddleEllipsisText } from '@/components/ui/MiddleEllipsisText';
 import { ModalCloseButton } from '../ui/ModalNavButtons';
 
 interface SaveDestinationModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onSaveToGoogleDrive: () => void;
   onSaveToOneDrive: () => void;
   onSaveToLocal: () => void;
   documentTitle?: string;
 }
+
+type DestinationOption = 'googledrive' | 'onedrive' | 'local';
 
 const LAST_DESTINATION_KEY = 'leitor_md_last_save_destination';
 
 export const SaveDestinationModal: React.FC<SaveDestinationModalProps> = ({
   isOpen,
   onClose,
+  onSaveToGoogleDrive,
   onSaveToOneDrive,
   onSaveToLocal,
   documentTitle,
 }) => {
-  const [lastDestination, setLastDestination] = useState<'onedrive' | 'local' | null>(null);
+  const [lastDestination, setLastDestination] = useState<DestinationOption | null>(null);
 
   useEffect(() => {
     if (isOpen && typeof localStorage !== 'undefined') {
-      const stored = localStorage.getItem(LAST_DESTINATION_KEY) as 'onedrive' | 'local' | null;
-      if (stored === 'onedrive' || stored === 'local') {
+      const stored = localStorage.getItem(LAST_DESTINATION_KEY) as DestinationOption | null;
+      if (stored === 'googledrive' || stored === 'onedrive' || stored === 'local') {
         setLastDestination(stored);
       }
     }
@@ -45,22 +49,13 @@ export const SaveDestinationModal: React.FC<SaveDestinationModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSelectOneDrive = () => {
+  const rememberAndRun = (dest: DestinationOption, callback: () => void) => {
     try {
-      localStorage.setItem(LAST_DESTINATION_KEY, 'onedrive');
+      localStorage.setItem(LAST_DESTINATION_KEY, dest);
     } catch {
       // ignore
     }
-    onSaveToOneDrive();
-  };
-
-  const handleSelectLocal = () => {
-    try {
-      localStorage.setItem(LAST_DESTINATION_KEY, 'local');
-    } catch {
-      // ignore
-    }
-    onSaveToLocal();
+    callback();
   };
 
   return (
@@ -100,10 +95,40 @@ export const SaveDestinationModal: React.FC<SaveDestinationModalProps> = ({
 
         {/* Action Options */}
         <div className="space-y-2.5">
-          {/* Option 1: OneDrive */}
+          {/* Option 1: Google Drive */}
           <button
             type="button"
-            onClick={handleSelectOneDrive}
+            onClick={() => rememberAndRun('googledrive', onSaveToGoogleDrive)}
+            className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer ${
+              lastDestination === 'googledrive'
+                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-600 ring-1 ring-emerald-400/40'
+                : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border-slate-200 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500'
+            }`}
+          >
+            <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+              <HardDrive className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                  Salvar no Google Drive
+                </div>
+                {lastDestination === 'googledrive' && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300">
+                    <Sparkles className="w-3 h-3" /> Último usado
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Escolha a pasta no Meu Drive, navegue e sincronize automaticamente
+              </div>
+            </div>
+          </button>
+
+          {/* Option 2: OneDrive */}
+          <button
+            type="button"
+            onClick={() => rememberAndRun('onedrive', onSaveToOneDrive)}
             className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer ${
               lastDestination === 'onedrive'
                 ? 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-400 dark:border-sky-600 ring-1 ring-sky-400/40'
@@ -125,31 +150,31 @@ export const SaveDestinationModal: React.FC<SaveDestinationModalProps> = ({
                 )}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Escolha a pasta na nuvem, navegue e sincronize com versionamento
+                Escolha a pasta na nuvem da Microsoft e sincronize com versionamento
               </div>
             </div>
           </button>
 
-          {/* Option 2: Local Device */}
+          {/* Option 3: Local Device */}
           <button
             type="button"
-            onClick={handleSelectLocal}
+            onClick={() => rememberAndRun('local', onSaveToLocal)}
             className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer ${
               lastDestination === 'local'
-                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-600 ring-1 ring-emerald-400/40'
-                : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border-slate-200 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500'
+                ? 'bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-500 ring-1 ring-slate-400/40'
+                : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500'
             }`}
           >
-            <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+            <div className="w-10 h-10 rounded-xl bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
               <Folder className="w-5 h-5" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
                   Salvar no Dispositivo
                 </div>
                 {lastDestination === 'local' && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                     <Sparkles className="w-3 h-3" /> Último usado
                   </span>
                 )}

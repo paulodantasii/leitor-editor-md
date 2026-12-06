@@ -91,8 +91,8 @@ export const ReloadAppConfirmModal: React.FC<ReloadAppConfirmModalProps> = ({
         {/* Corpo */}
         <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
           <p>
-            Antes de recarregar o aplicativo, certifique-se de salvar todo o seu progresso (no
-            OneDrive ou no seu dispositivo).
+            Antes de recarregar o aplicativo, certifique-se de salvar todo o seu progresso (na
+            nuvem ou no seu dispositivo).
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             Ao confirmar, todas as abas abertas serão fechadas e o aplicativo será reiniciado na tela

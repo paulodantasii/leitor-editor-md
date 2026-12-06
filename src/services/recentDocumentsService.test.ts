@@ -361,6 +361,34 @@ describe('recentDocumentsService (Fase 0 & Fase 2)', () => {
       expect(afterDelete).toHaveLength(1);
       expect(afterDelete[0].content).toBe('V1');
     });
+
+    it('suporta Google Drive como fonte permanente (identificador googledrive:<id>, promoção de rascunho e proteção na eviction)', async () => {
+      const draftDoc = makeDoc({
+        docId: 'promo-gd',
+        title: 'Rascunho.md',
+        content: 'Texto inicial',
+      });
+      await saveRecentDocument(draftDoc, 'edit');
+
+      const promotedList = await saveRecentDocument(
+        makeDoc({
+          docId: 'promo-gd',
+          cloudProvider: 'googledrive',
+          cloudItemId: 'gd-item-99',
+          title: 'Promovido.md',
+          content: 'Texto promovido',
+        }),
+        'sync'
+      );
+
+      expect(promotedList[0].id).toBe('googledrive:gd-item-99');
+      expect(promotedList[0].sourceType).toBe('googledrive');
+      expect(promotedList[0].isOneDrive).toBe(false);
+      expect(promotedList.some((i) => i.id === 'draft:promo-gd')).toBe(false);
+
+      const versions = await getDocumentVersions('googledrive:gd-item-99');
+      expect(versions.length).toBeGreaterThanOrEqual(2);
+    });
   });
 });
 

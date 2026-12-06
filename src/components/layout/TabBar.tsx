@@ -6,6 +6,7 @@ import { getHighlightColorOption, HighlightPopover } from '../editor/HighlightPo
 import { abbreviateMiddle } from '../../services/displayName';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { saveCoordinator } from '../../services/saveCoordinator';
+import { getCloudRef } from '../../services/cloud/cloudRef';
 import { isHomeTab } from '../../services/documentUtils';
 import { X, Plus, Home } from 'lucide-react';
 
@@ -335,7 +336,8 @@ export const TabBar: React.FC<TabBarProps> = ({ onRequestCloseTab, onNewTab }) =
       const freshState = useAppStore.getState();
       if (
         targetTabId === freshState.activeTabId &&
-        freshState.document?.oneDriveItemId &&
+        getCloudRef(freshState.document) &&
+        freshState.document &&
         freshState.document.title !== prevTitle
       ) {
         saveCoordinator.save({ interactive: false });

@@ -1,18 +1,15 @@
 import { useAppStore } from '../store/useAppStore';
-import {
-  saveOneDriveFile,
-  downloadOneDriveFile,
-  renameOneDriveFile,
-  getOneDriveItemMetadata,
-} from './oneDriveService';
+import { getCloudProvider } from './cloud/cloudRegistry';
+import { CloudRef, getCloudProviderLabel, getCloudRef } from './cloud/cloudRef';
+import { isCloudError } from './cloud/cloudTypes';
 import { flushPendingEditorContent } from './editorContentBridge';
 import { downloadMarkdownFile } from './exportService';
 import { saveRecentDocument } from './recentDocumentsService';
-import { DocumentState, SaveResult } from '../types';
+import { CloudItem, DocumentState, SaveResult } from '../types';
 
 export interface SaveOptions {
   /**
-   * Se true (padrão): caso o documento não tenha fonte (OneDrive ou arquivo local conectado),
+   * Se true (padrão): caso o documento não tenha fonte (nuvem ou arquivo local conectado),
    * exibe diálogo para salvar arquivo no disco / download.
    * Se false (ex.: autosave em segundo plano): rascunhos sem fonte são gravados apenas
    * no cache local (draftRevision), sem abrir popup de seleção de arquivo na tela.
@@ -162,9 +159,11 @@ class SaveCoordinator {
     const titleToSave = doc.title;
     const nowFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const hasLocalChanges = Boolean(doc.isDirty || (doc.revision ?? 0) > (doc.sourceRevision ?? 0));
+    const interactive = Boolean(options.interactive);
 
-    // Destino 1: OneDrive (Bidirecional: Pull se limpo, Push se alterado)
-    if (doc.oneDriveItemId) {
+    // Destino 1: Nuvem (Google Drive ou OneDrive — Bidirecional: Pull se limpo, Push se alterado)
+    const cloudRef = getCloudRef(doc);
+    if (cloudRef) {
       if (!navigator.onLine) {
         state.setSyncStatus('offline-pending');
         return {
@@ -174,8 +173,10 @@ class SaveCoordinator {
       }
 
       if (!hasLocalChanges) {
-        return await this.pullFromOneDrive(
+        return await this.pullFromCloud(
           doc,
+          cloudRef,
+          interactive,
           docIdAtStart,
           revisionAtStart,
           contentToSave,
@@ -184,8 +185,10 @@ class SaveCoordinator {
         );
       }
 
-      return await this.pushToOneDrive(
+      return await this.pushToCloud(
         doc,
+        cloudRef,
+        interactive,
         docIdAtStart,
         revisionAtStart,
         contentToSave,
@@ -333,21 +336,28 @@ class SaveCoordinator {
     }
   }
 
-  private async pullFromOneDrive(
+  private async pullFromCloud(
     doc: DocumentState,
+    cloudRef: CloudRef,
+    interactive: boolean,
     docIdAtStart: string | undefined,
     revisionAtStart: number,
     contentToSave: string,
     titleToSave: string,
     nowFormatted: string
   ): Promise<SaveResult> {
-    const itemId = doc.oneDriveItemId!;
+    const adapter = getCloudProvider(cloudRef.provider);
+    const providerLabel = getCloudProviderLabel(cloudRef.provider);
+    const reqOpts = interactive ? undefined : { interactive: false };
+
     useAppStore.getState().setSyncStatus('saving');
     try {
       const [metadata, freshContent] = await Promise.all([
-        getOneDriveItemMetadata(itemId).catch(() => null),
-        downloadOneDriveFile(itemId),
+        adapter.getItemMetadata(cloudRef.itemId, reqOpts).catch(() => null),
+        adapter.downloadFile(cloudRef.itemId, reqOpts),
       ]);
+
+      useAppStore.getState().setCloudAuthStatus(cloudRef.provider, 'connected');
 
       if (doc.content && doc.content !== freshContent) {
         await saveRecentDocument({ ...doc }, 'sync');
@@ -398,54 +408,73 @@ class SaveCoordinator {
         return {
           status: 'ok',
           message: hadChanges
-            ? 'Sincronizado: alterações mais recentes carregadas do OneDrive!'
-            : 'Já sincronizado com o OneDrive!',
+            ? `Sincronizado: alterações mais recentes carregadas do ${providerLabel}!`
+            : `Já sincronizado com o ${providerLabel}!`,
           sourceRevision: targetRev,
         };
       }
 
       return {
         status: 'ok',
-        message: 'Sincronizado com o OneDrive!',
+        message: `Sincronizado com o ${providerLabel}!`,
         sourceRevision: revisionAtStart,
       };
     } catch (err: any) {
-      useAppStore.getState().setSyncStatus('error');
-      const msg = String(err?.message || '');
-      if (msg.includes('401') || msg.includes('login') || msg.includes('token')) {
-        return { status: 'auth', message: 'Sessão expirada. Faça login novamente no OneDrive.' };
-      }
-      return { status: 'error', message: err?.message || 'Erro ao sincronizar com o OneDrive.' };
+      return this.handleCloudError(err, cloudRef, providerLabel, `Erro ao sincronizar com o ${providerLabel}.`);
     }
   }
 
-  private async pushToOneDrive(
+  private async pushToCloud(
     doc: DocumentState,
+    cloudRef: CloudRef,
+    interactive: boolean,
     docIdAtStart: string | undefined,
     revisionAtStart: number,
     contentToSave: string,
     titleToSave: string,
     nowFormatted: string
   ): Promise<SaveResult> {
-    const itemId = doc.oneDriveItemId!;
+    const adapter = getCloudProvider(cloudRef.provider);
+    const providerLabel = getCloudProviderLabel(cloudRef.provider);
+    const reqOpts = interactive ? undefined : { interactive: false };
+
     useAppStore.getState().setSyncStatus('saving');
     const preSyncSnapshot = saveRecentDocument({ ...doc }, 'sync').catch(() => []);
-    try {
-      let updatedItem = await saveOneDriveFile(itemId, contentToSave, doc.cloudETag);
+    let savedContentItem: CloudItem | null = null;
 
-      // Se o título local foi alterado (ex.: renomeado pela barra de abas), sincroniza o nome no OneDrive via PATCH
+    try {
+      savedContentItem = await adapter.saveFile(cloudRef.itemId, contentToSave, doc.cloudETag, reqOpts);
+
+      let updatedItem = savedContentItem;
+
+      // Se o título local foi alterado (ex.: renomeado pela barra de abas), sincroniza o nome na nuvem
       if (
         titleToSave &&
-        updatedItem.name &&
-        updatedItem.name !== titleToSave &&
-        typeof renameOneDriveFile === 'function'
+        savedContentItem.name &&
+        savedContentItem.name !== titleToSave &&
+        typeof adapter.renameFile === 'function'
       ) {
-        updatedItem = await renameOneDriveFile(itemId, titleToSave);
+        try {
+          updatedItem = await adapter.renameFile(cloudRef.itemId, titleToSave, reqOpts);
+        } catch (renameErr) {
+          // Preserva o novo eTag/lastModified já gravados pelo saveFile para evitar falso conflito 412
+          const latestOnRenameErr = useAppStore.getState().document;
+          if (latestOnRenameErr && latestOnRenameErr.docId === docIdAtStart) {
+            useAppStore.getState().setDocument({
+              sourceRevision: revisionAtStart,
+              draftRevision: Math.max(latestOnRenameErr.draftRevision ?? 0, revisionAtStart),
+              cloudLastModified: savedContentItem.lastModifiedDateTime ?? latestOnRenameErr.cloudLastModified,
+              cloudETag: savedContentItem.eTag || latestOnRenameErr.cloudETag || null,
+            });
+          }
+          throw renameErr;
+        }
       }
 
       await preSyncSnapshot;
+      useAppStore.getState().setCloudAuthStatus(cloudRef.provider, 'connected');
 
-      // Verifica se o usuário não trocou de documento enquanto o PUT/PATCH viajava
+      // Verifica se o usuário não trocou de documento enquanto o upload/rename viajava
       const latest = useAppStore.getState().document;
       if (latest && latest.docId === docIdAtStart) {
         const isStillDirty = (latest.revision ?? 0) > revisionAtStart;
@@ -477,17 +506,23 @@ class SaveCoordinator {
 
       return {
         status: 'ok',
-        message: 'Sincronizado com o OneDrive!',
+        message: `Sincronizado com o ${providerLabel}!`,
         sourceRevision: revisionAtStart,
       };
     } catch (err: any) {
       await preSyncSnapshot;
-      useAppStore.getState().setSyncStatus('error');
+
       const msg = String(err?.message || '');
-      if (msg.includes('412') || err?.status === 412) {
+      const isConflict =
+        (isCloudError(err) && err.code === 'CONFLICT') ||
+        msg.includes('412') ||
+        err?.status === 412;
+
+      if (isConflict) {
+        useAppStore.getState().setSyncStatus('error');
         await saveRecentDocument({ ...doc }, 'conflict');
         try {
-          const freshContent = await downloadOneDriveFile(itemId);
+          const freshContent = await adapter.downloadFile(cloudRef.itemId, reqOpts);
           useAppStore.getState().setCloudConflict({
             cloudModified: new Date().toISOString(),
             cloudContent: freshContent,
@@ -495,13 +530,57 @@ class SaveCoordinator {
         } catch {
           // ignore
         }
-        return { status: 'conflict', message: 'Conflito: o arquivo foi alterado na nuvem em outro dispositivo.' };
+        return {
+          status: 'conflict',
+          message: `Conflito: o arquivo foi alterado no ${providerLabel} em outro dispositivo.`,
+        };
       }
-      if (msg.includes('401') || msg.includes('login') || msg.includes('token')) {
-        return { status: 'auth', message: 'Sessão expirada. Faça login novamente no OneDrive.' };
-      }
-      return { status: 'error', message: err?.message || 'Erro ao sincronizar com o OneDrive.' };
+
+      return this.handleCloudError(err, cloudRef, providerLabel, `Erro ao sincronizar com o ${providerLabel}.`);
     }
+  }
+
+  private handleCloudError(
+    err: any,
+    cloudRef: CloudRef,
+    providerLabel: string,
+    fallbackMessage: string
+  ): SaveResult {
+    const msg = String(err?.message || '');
+    const isAuthError =
+      (isCloudError(err) && (err.code === 'AUTH_REQUIRED' || err.code === 'CLIENT_ID_REQUIRED')) ||
+      msg.includes('401') ||
+      msg.includes('login') ||
+      msg.includes('token') ||
+      msg === 'NOT_LOGGED_IN';
+
+    if (isAuthError) {
+      useAppStore.getState().setCloudAuthStatus(cloudRef.provider, 'expired');
+      useAppStore.getState().setSyncStatus('auth-expired');
+      return {
+        status: 'auth',
+        message: `Sessão expirada no ${providerLabel}. Clique para reconectar.`,
+      };
+    }
+
+    if (isCloudError(err) && err.code === 'CANCELLED') {
+      useAppStore.getState().setSyncStatus('idle');
+      return { status: 'cancelled' };
+    }
+
+    useAppStore.getState().setSyncStatus('error');
+
+    if (isCloudError(err) && err.code === 'NOT_FOUND') {
+      return {
+        status: 'error',
+        message: `Arquivo não encontrado ou excluído no ${providerLabel}.`,
+      };
+    }
+
+    return {
+      status: 'error',
+      message: err?.message || fallbackMessage,
+    };
   }
 
   private async pullFromLocalHandle(

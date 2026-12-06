@@ -1005,7 +1005,7 @@ export const TiptapEditor: React.FC = () => {
     });
   }, [docId, editor, updateHighlightCount, syncCommentVisualsAndCount, refreshTocStructure, clearPendingContentTimers]);
 
-  // Escuta atualizações externas de conteúdo na mesma aba (ex.: resolução de conflito, hidratação do IndexedDB ou sync silencioso do OneDrive)
+  // Escuta atualizações externas de conteúdo na mesma aba (ex.: resolução de conflito, hidratação do IndexedDB ou sync silencioso da nuvem)
   useEffect(() => {
     const unsubscribe = useAppStore.subscribe((state, prevState) => {
       const nextDoc = state.document;

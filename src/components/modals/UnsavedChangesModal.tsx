@@ -62,7 +62,7 @@ export const UnsavedChangesModal: React.FC<UnsavedChangesModalProps> = ({
         };
       case 'open_onedrive':
         return {
-          title: customActionTitle || 'Abrir Arquivo do OneDrive',
+          title: customActionTitle || 'Abrir Arquivo da Nuvem',
           description:
             customDescription ||
             'O documento atual possui alterações que ainda não foram salvas. O que você gostaria de fazer antes de carregar o arquivo da nuvem?',

@@ -51,11 +51,15 @@ self.addEventListener('message', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Only handle GET requests and ignore Microsoft auth / graph API / version check
+  // Only handle GET requests and ignore cloud auth / APIs (Microsoft & Google) / version check
   if (
     event.request.method !== 'GET' ||
     event.request.url.includes('graph.microsoft.com') ||
     event.request.url.includes('login.microsoftonline.com') ||
+    event.request.url.includes('googleapis.com') ||
+    event.request.url.includes('accounts.google.com') ||
+    event.request.url.includes('googleusercontent.com') ||
+    event.request.url.includes('gstatic.com') ||
     event.request.url.includes('version.json')
   ) {
     return;

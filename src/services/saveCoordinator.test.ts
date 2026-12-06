@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { saveCoordinator } from './saveCoordinator';
 import { useAppStore } from '../store/useAppStore';
 import * as oneDriveService from './oneDriveService';
+import * as googleDriveService from './cloud/googleDriveService';
 import * as recentDocumentsService from './recentDocumentsService';
+import { CloudError } from './cloud/cloudTypes';
 
 vi.mock('./oneDriveService', () => ({
   saveOneDriveFile: vi.fn(),
@@ -10,6 +12,17 @@ vi.mock('./oneDriveService', () => ({
   getOneDriveItemMetadata: vi.fn(),
   renameOneDriveFile: vi.fn(),
 }));
+
+vi.mock('./cloud/googleDriveService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./cloud/googleDriveService')>();
+  return {
+    ...actual,
+    saveGoogleDriveFile: vi.fn(),
+    downloadGoogleDriveFile: vi.fn(),
+    getGoogleDriveItemMetadata: vi.fn(),
+    renameGoogleDriveFile: vi.fn(),
+  };
+});
 
 vi.mock('./recentDocumentsService', () => ({
   saveRecentDocument: vi.fn().mockResolvedValue([]),
@@ -409,5 +422,156 @@ describe('saveCoordinator (Fase 1)', () => {
     expect(result.status).toBe('error');
     expect(oneDriveService.saveOneDriveFile).not.toHaveBeenCalled();
     expect(oneDriveService.downloadOneDriveFile).not.toHaveBeenCalled();
+  });
+
+  it('Google Drive (Push): salva conteúdo no Google Drive, atualiza eTag e limpa isDirty', async () => {
+    useAppStore.setState({
+      document: {
+        title: 'Nota Drive.md',
+        content: '# Conteúdo Google Drive',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-file-1',
+        lastSavedAt: null,
+        isDirty: true,
+        revision: 2,
+        draftRevision: 1,
+        sourceRevision: 1,
+        docId: 'googledrive:gd-file-1',
+        cloudETag: 'gdv:1:abc',
+      },
+      fileHandle: null,
+      syncStatus: 'idle',
+    });
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockResolvedValueOnce({
+      id: 'gd-file-1',
+      name: 'Nota Drive.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-01T14:00:00Z',
+      eTag: 'gdv:2:def',
+    });
+
+    const result = await saveCoordinator.save();
+
+    expect(result.status).toBe('ok');
+    expect(result.message).toContain('Google Drive');
+    expect(googleDriveService.saveGoogleDriveFile).toHaveBeenCalledWith(
+      'gd-file-1',
+      '# Conteúdo Google Drive',
+      'gdv:1:abc',
+      undefined
+    );
+
+    const doc = useAppStore.getState().document!;
+    expect(doc.cloudETag).toBe('gdv:2:def');
+    expect(doc.isDirty).toBe(false);
+    expect(useAppStore.getState().cloudAuthStatus.googledrive).toBe('connected');
+  });
+
+  it('Google Drive (Pull): quando sem alterações locais, baixa versão atualizada do Google Drive', async () => {
+    useAppStore.setState({
+      document: {
+        title: 'Drive Pull.md',
+        content: '# Antigo',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-pull-1',
+        lastSavedAt: null,
+        isDirty: false,
+        revision: 1,
+        draftRevision: 1,
+        sourceRevision: 1,
+        docId: 'googledrive:gd-pull-1',
+        cloudETag: 'gdv:1:a',
+      },
+      fileHandle: null,
+      syncStatus: 'saved',
+    });
+
+    vi.mocked(googleDriveService.getGoogleDriveItemMetadata).mockResolvedValueOnce({
+      id: 'gd-pull-1',
+      name: 'Drive Pull.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-01T15:00:00Z',
+      eTag: 'gdv:2:b',
+    });
+    vi.mocked(googleDriveService.downloadGoogleDriveFile).mockResolvedValueOnce('# Novo do Drive');
+
+    const result = await saveCoordinator.save();
+
+    expect(result.status).toBe('ok');
+    const doc = useAppStore.getState().document!;
+    expect(doc.content).toBe('# Novo do Drive');
+    expect(doc.cloudETag).toBe('gdv:2:b');
+    expect(doc.isDirty).toBe(false);
+  });
+
+  it('Google Drive (Auth Expired): marca cloudAuthStatus como expired e syncStatus auth-expired', async () => {
+    useAppStore.setState({
+      document: {
+        title: 'Expirado.md',
+        content: '# Texto',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-auth-1',
+        lastSavedAt: null,
+        isDirty: true,
+        revision: 1,
+        draftRevision: 0,
+        sourceRevision: 0,
+        docId: 'googledrive:gd-auth-1',
+      },
+      fileHandle: null,
+      syncStatus: 'idle',
+    });
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockRejectedValueOnce(
+      new CloudError('AUTH_REQUIRED', 'googledrive', 'Sessão expirada.', { status: 401 })
+    );
+
+    const result = await saveCoordinator.save({ interactive: false });
+
+    expect(result.status).toBe('auth');
+    expect(useAppStore.getState().cloudAuthStatus.googledrive).toBe('expired');
+    expect(useAppStore.getState().syncStatus).toBe('auth-expired');
+  });
+
+  it('preserva cloudETag atualizado caso saveFile suceda mas renameFile falhe em seguida', async () => {
+    useAppStore.setState({
+      document: {
+        title: 'Renomeado.md',
+        content: '# Conteúdo',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-partial-1',
+        lastSavedAt: null,
+        isDirty: true,
+        revision: 2,
+        draftRevision: 1,
+        sourceRevision: 1,
+        docId: 'googledrive:gd-partial-1',
+        cloudETag: 'gdv:1:old',
+      },
+      fileHandle: null,
+      syncStatus: 'idle',
+    });
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockResolvedValueOnce({
+      id: 'gd-partial-1',
+      name: 'Original.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-01T16:00:00Z',
+      eTag: 'gdv:2:saved',
+    });
+    vi.mocked(googleDriveService.renameGoogleDriveFile).mockRejectedValueOnce(
+      new Error('Falha transitória ao renomear')
+    );
+
+    const result = await saveCoordinator.save();
+
+    expect(result.status).toBe('error');
+    const doc = useAppStore.getState().document!;
+    expect(doc.cloudETag).toBe('gdv:2:saved');
   });
 });

@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { downloadMarkdownFile } from '../../services/exportService';
 import { flushPendingEditorContent } from '../../services/editorContentBridge';
 import { saveRecentDocument } from '../../services/recentDocumentsService';
+import { getCloudProviderLabel, getCloudRef } from '../../services/cloud/cloudRef';
 import { AlertTriangle, Cloud, HardDrive, Download } from 'lucide-react';
 import { MiddleEllipsisText } from '@/components/ui/MiddleEllipsisText';
 import { ModalCloseButton } from '../ui/ModalNavButtons';
@@ -29,7 +30,9 @@ export const CloudConflictModal: React.FC = () => {
 
   if (!cloudConflict) return null;
 
-  const isOneDrive = Boolean(currentDoc?.oneDriveItemId);
+  const cloudRef = getCloudRef(currentDoc);
+  const isCloud = Boolean(cloudRef);
+  const cloudProviderLabel = cloudRef ? getCloudProviderLabel(cloudRef.provider) : 'nuvem';
   const formattedCloudTime = cloudConflict.cloudModified
     ? new Date(cloudConflict.cloudModified).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     : 'recente';
@@ -48,7 +51,7 @@ export const CloudConflictModal: React.FC = () => {
       revision: nextRev,
       sourceRevision: nextRev,
       draftRevision: Math.max(freshBeforeOverwrite?.draftRevision ?? 0, nextRev),
-      ...(isOneDrive
+      ...(isCloud
         ? { cloudLastModified: cloudConflict.cloudModified, cloudETag: null }
         : { localLastModified: new Date(cloudConflict.cloudModified).getTime() || Date.now() }),
       lastSavedAt: nowFormatted,
@@ -61,8 +64,8 @@ export const CloudConflictModal: React.FC = () => {
     setSyncStatus('saved');
     setCloudConflict(null);
     setSyncNotification(
-      isOneDrive
-        ? `Versão da nuvem (${formattedCloudTime}) carregada com sucesso`
+      isCloud
+        ? `Versão do ${cloudProviderLabel} (${formattedCloudTime}) carregada com sucesso`
         : `Versão externa do arquivo (${formattedCloudTime}) carregada com sucesso`
     );
   };
@@ -70,15 +73,15 @@ export const CloudConflictModal: React.FC = () => {
   const handleKeepLocal = () => {
     // Keep local changes and clear/update external marker so next sync overwrites
     setDocument({
-      ...(isOneDrive
+      ...(isCloud
         ? { cloudLastModified: cloudConflict.cloudModified, cloudETag: null }
         : { localLastModified: new Date(cloudConflict.cloudModified).getTime() || Date.now() }),
       isDirty: true,
     });
     setCloudConflict(null);
     setSyncNotification(
-      isOneDrive
-        ? 'Mantidas as alterações deste dispositivo. Clique em Sincronizar para enviar para a nuvem.'
+      isCloud
+        ? `Mantidas as alterações deste dispositivo. Clique em Sincronizar para enviar para o ${cloudProviderLabel}.`
         : 'Mantidas as alterações deste navegador. Clique em Sincronizar para gravar no arquivo local.'
     );
   };
@@ -120,9 +123,9 @@ export const CloudConflictModal: React.FC = () => {
 
         {/* Message */}
         <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-          {isOneDrive ? (
+          {isCloud ? (
             <>
-              Uma versão mais recente deste documento foi salva no OneDrive em outro dispositivo às{' '}
+              Uma versão mais recente deste documento foi salva no {cloudProviderLabel} em outro dispositivo às{' '}
               <strong className="text-slate-800 dark:text-slate-100 font-semibold">{formattedCloudTime}</strong>, mas você também possui alterações pendentes neste dispositivo.
             </>
           ) : (
@@ -141,7 +144,7 @@ export const CloudConflictModal: React.FC = () => {
             className="w-full h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
           >
             <Cloud className="w-4 h-4" />
-            {isOneDrive ? 'Carregar Versão da Nuvem (Recomendado)' : 'Carregar Versão do Arquivo Local (Recomendado)'}
+            {isCloud ? `Carregar Versão do ${cloudProviderLabel} (Recomendado)` : 'Carregar Versão do Arquivo Local (Recomendado)'}
           </button>
 
           <button
@@ -150,7 +153,7 @@ export const CloudConflictModal: React.FC = () => {
             className="w-full h-10 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <Download className="w-4 h-4 text-purple-500" />
-            {isOneDrive ? 'Salvar Cópia Local e Carregar Nuvem' : 'Baixar Cópia do Editor e Carregar Disco'}
+            {isCloud ? 'Salvar Cópia Local e Carregar Nuvem' : 'Baixar Cópia do Editor e Carregar Disco'}
           </button>
 
           <button

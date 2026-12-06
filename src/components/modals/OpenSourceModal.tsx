@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Cloud, Folder, FolderOpen } from 'lucide-react';
+import { Cloud, Folder, FolderOpen, HardDrive } from 'lucide-react';
 import { ModalCloseButton } from '../ui/ModalNavButtons';
 
 interface OpenSourceModalProps {
@@ -7,6 +7,7 @@ interface OpenSourceModalProps {
   onClose: () => void;
   onOpenFromLocal: () => void;
   onOpenFromOneDrive: () => void;
+  onOpenFromGoogleDrive: () => void;
 }
 
 export const OpenSourceModal: React.FC<OpenSourceModalProps> = ({
@@ -14,6 +15,7 @@ export const OpenSourceModal: React.FC<OpenSourceModalProps> = ({
   onClose,
   onOpenFromLocal,
   onOpenFromOneDrive,
+  onOpenFromGoogleDrive,
 }) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -58,24 +60,23 @@ export const OpenSourceModal: React.FC<OpenSourceModalProps> = ({
 
         {/* Options */}
         <div className="space-y-2.5">
-          {/* Option 1: Local Device */}
+          {/* Option 1: Google Drive */}
           <button
             type="button"
             onClick={() => {
-              onClose();
-              onOpenFromLocal();
+              onOpenFromGoogleDrive();
             }}
             className="w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer bg-slate-50 dark:bg-slate-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border-slate-200 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500"
           >
             <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <Folder className="w-5 h-5" />
+              <HardDrive className="w-5 h-5" />
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
-                Abrir do Dispositivo
+                Abrir do Google Drive
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Selecionar um arquivo .md ou .txt salvo neste dispositivo
+                Navegar pelas pastas e sincronizar com sua conta Google
               </div>
             </div>
           </button>
@@ -97,6 +98,28 @@ export const OpenSourceModal: React.FC<OpenSourceModalProps> = ({
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                 Navegar pelas pastas sincronizadas na nuvem da Microsoft
+              </div>
+            </div>
+          </button>
+
+          {/* Option 3: Local Device */}
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenFromLocal();
+            }}
+            className="w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500"
+          >
+            <div className="w-10 h-10 rounded-xl bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+              <Folder className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                Abrir do Dispositivo
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Selecionar um arquivo .md ou .txt salvo neste dispositivo
               </div>
             </div>
           </button>

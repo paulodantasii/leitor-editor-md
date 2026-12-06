@@ -426,7 +426,7 @@ function parseFiniteTimestamp(value: unknown): number | null {
 
 /**
  * Resolve o timestamp real da última modificação do documento considerando
- * alterações locais pendentes, metadados do OneDrive e arquivo local.
+ * alterações locais pendentes, metadados da nuvem (Google Drive / OneDrive) e arquivo local.
  */
 export function resolveDocumentLastModifiedTimestamp(
   doc:

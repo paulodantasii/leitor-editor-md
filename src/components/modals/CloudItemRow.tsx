@@ -1,5 +1,5 @@
 import React from 'react';
-import { OneDriveItem } from '../../types';
+import { CloudItem, CloudProviderId } from '../../types';
 import { MiddleEllipsisText } from '@/components/ui/MiddleEllipsisText';
 import {
   Folder,
@@ -12,8 +12,9 @@ import {
   X,
 } from 'lucide-react';
 
-export interface OneDriveItemRowProps {
-  item: OneDriveItem;
+export interface CloudItemRowProps {
+  item: CloudItem;
+  provider: CloudProviderId;
   isSelected: boolean;
   isSaveAs: boolean;
   isHighlightedSaveTarget: boolean;
@@ -24,20 +25,21 @@ export interface OneDriveItemRowProps {
   disabled: boolean;
   showParentPath?: boolean;
   onToggleSelect: (id: string) => void;
-  onPrimaryClick: (item: OneDriveItem) => void;
-  onStartRename: (item: OneDriveItem) => void;
+  onPrimaryClick: (item: CloudItem) => void;
+  onStartRename: (item: CloudItem) => void;
   onRenameChange: (val: string) => void;
-  onConfirmRename: (item: OneDriveItem) => void;
+  onConfirmRename: (item: CloudItem) => void;
   onCancelRename: () => void;
-  onStartDelete: (item: OneDriveItem) => void;
-  onConfirmDelete: (item: OneDriveItem) => void;
+  onStartDelete: (item: CloudItem) => void;
+  onConfirmDelete: (item: CloudItem) => void;
   onCancelDelete: () => void;
-  onStartMoveSingle: (item: OneDriveItem) => void;
-  onDuplicateFile: (item: OneDriveItem) => void;
+  onStartMoveSingle: (item: CloudItem) => void;
+  onDuplicateFile: (item: CloudItem) => void;
 }
 
-export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
+export const CloudItemRow: React.FC<CloudItemRowProps> = ({
   item,
+  provider,
   isSelected,
   isSaveAs,
   isHighlightedSaveTarget,
@@ -60,8 +62,10 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
   onDuplicateFile,
 }) => {
   const isFolder = Boolean(item.folder);
+  const isGoogle = provider === 'googledrive';
+  const fileIconColor = isGoogle ? 'text-emerald-500' : 'text-sky-500';
+  const accentColor = isGoogle ? 'accent-emerald-600' : 'accent-sky-600';
 
-  // Formatação amigável de subcaminho em buscas globais
   const cleanParentPath = React.useMemo(() => {
     if (!showParentPath || !item.parentReference?.path) return null;
     const rawPath = item.parentReference.path;
@@ -74,12 +78,11 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
     return rawPath;
   }, [showParentPath, item.parentReference?.path]);
 
-  // Modo de confirmação inline de exclusão
   if (isConfirmingDelete) {
     return (
       <div className="flex items-center justify-between py-1 px-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs">
         <span className="text-red-700 dark:text-red-300 font-medium truncate max-w-[280px] sm:max-w-[360px]">
-          Excluir &quot;{item.name}&quot;?
+          Mover &quot;{item.name}&quot; para a lixeira?
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
           <button
@@ -109,14 +112,13 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
     );
   }
 
-  // Modo de renomeação inline
   if (isRenaming) {
     return (
       <div className="flex items-center gap-2 py-1 px-2.5 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-800 text-xs">
         {isFolder ? (
           <Folder className="w-4 h-4 text-amber-500 shrink-0" />
         ) : (
-          <FileCode className="w-4 h-4 text-sky-500 shrink-0" />
+          <FileCode className={`w-4 h-4 ${fileIconColor} shrink-0`} />
         )}
         <input
           // eslint-disable-next-line jsx-a11y/no-autofocus
@@ -165,7 +167,6 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
     );
   }
 
-  // Linha normal de alta densidade
   return (
     <div
       onClick={() => onPrimaryClick(item)}
@@ -177,7 +178,6 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
           : 'hover:bg-slate-100 dark:hover:bg-slate-700/60'
       }`}
     >
-      {/* Lado Esquerdo: Checkbox + Ícone + Nome + Tags */}
       <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
         <input
           type="checkbox"
@@ -188,13 +188,13 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
             onToggleSelect(item.id);
           }}
           onClick={(e) => e.stopPropagation()}
-          className="w-3.5 h-3.5 rounded accent-sky-600 cursor-pointer shrink-0"
+          className={`w-3.5 h-3.5 rounded ${accentColor} cursor-pointer shrink-0`}
         />
 
         {isFolder ? (
           <Folder className="w-4 h-4 text-amber-500 shrink-0" />
         ) : (
-          <FileCode className="w-4 h-4 text-sky-500 shrink-0" />
+          <FileCode className={`w-4 h-4 ${fileIconColor} shrink-0`} />
         )}
 
         <div className="min-w-0 flex items-center gap-1.5 flex-1">
@@ -219,15 +219,15 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
         </div>
       </div>
 
-      {/* Lado Direito: Metadado + Ações Rápidas Inline */}
       <div className="flex items-center gap-1.5 shrink-0">
         <span className="text-[11px] text-slate-400 group-hover:text-slate-500 dark:group-hover:text-slate-400 font-mono mr-1">
           {isFolder
-            ? `${item.folder?.childCount || 0} itens`
+            ? typeof item.folder?.childCount === 'number'
+              ? `${item.folder.childCount} itens`
+              : 'Pasta'
             : `${Math.max(1, Math.round((item.size || 0) / 1024))} KB`}
         </span>
 
-        {/* Ações rápidas visíveis no hover (ou quando selecionado) */}
         <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
           <button
             type="button"
@@ -284,7 +284,6 @@ export const OneDriveItemRow: React.FC<OneDriveItemRowProps> = ({
           </button>
         </div>
 
-        {/* No modo Save As para arquivos: botão rápido Usar Nome */}
         {isSaveAs && !isFolder && (
           <button
             type="button"

@@ -6,7 +6,14 @@ import {
   DocumentVersionSnapshot,
   VersionSnapshotReason,
 } from '../types';
-import { downloadOneDriveFile, getOneDriveItemMetadata } from './oneDriveService';
+import { getCloudProvider } from './cloud/cloudRegistry';
+import {
+  getCloudDocId,
+  getCloudProviderLabel,
+  getCloudRef,
+  isSameCloudRef,
+  withCloudRef,
+} from './cloud/cloudRef';
 import { isBlankUntitledDocument } from './documentUtils';
 
 export const MAX_RECENT_DOCUMENTS = 30;
@@ -25,16 +32,23 @@ const BLANK_CLEANUP_FLAG_KEY = 'leitor_md_blank_cleanup_v1';
 
 /**
  * Normaliza o identificador estável de um documento:
+ * - Google Drive: googledrive:<itemId>
  * - OneDrive: onedrive:<itemId>
  * - Arquivo local: file:<uuid>
  * - Rascunho: draft:<uuid>
  */
 export function getDocumentIdentifier(doc: Partial<DocumentState> | Partial<RecentDocumentItem>): string {
-  if (doc.oneDriveItemId) {
-    return `onedrive:${doc.oneDriveItemId}`;
+  const cloudRef = getCloudRef(doc);
+  if (cloudRef) {
+    return getCloudDocId(cloudRef.provider, cloudRef.itemId);
   }
   if ('id' in doc && doc.id) {
-    if (doc.id.startsWith('onedrive:') || doc.id.startsWith('draft:') || doc.id.startsWith('file:')) {
+    if (
+      doc.id.startsWith('onedrive:') ||
+      doc.id.startsWith('googledrive:') ||
+      doc.id.startsWith('draft:') ||
+      doc.id.startsWith('file:')
+    ) {
       return doc.id;
     }
     if (doc.id.startsWith('onedrive_')) {
@@ -52,11 +66,14 @@ export function getDocumentIdentifier(doc: Partial<DocumentState> | Partial<Rece
 }
 
 /**
- * Determina a origem do documento (OneDrive, Arquivo local ou Rascunho).
+ * Determina a origem do documento (Google Drive, OneDrive, Arquivo local ou Rascunho).
  */
 export function getDocumentSourceType(doc: Partial<DocumentState> | Partial<RecentDocumentItem>): DocumentSourceType {
-  if (doc.oneDriveItemId) return 'onedrive';
+  const cloudRef = getCloudRef(doc);
+  if (cloudRef) return cloudRef.provider;
   if ('sourceType' in doc && doc.sourceType) return doc.sourceType;
+  if ('id' in doc && doc.id?.startsWith('googledrive:')) return 'googledrive';
+  if ('id' in doc && doc.id?.startsWith('onedrive:')) return 'onedrive';
   if ('id' in doc && doc.id?.startsWith('file:')) return 'local_file';
   if ('fileHandle' in doc && doc.fileHandle && typeof doc.fileHandle.getFile === 'function') return 'local_file';
   if (doc.localLastModified) return 'local_file';
@@ -236,8 +253,9 @@ export function applyRecentsEvictionRule(
       const hasPendingChanges = (item.draftRevision ?? 0) > (item.sourceRevision ?? 0) ||
                                 (item.revision ?? 0) > (item.sourceRevision ?? 0);
       const hasPermanentSource = item.sourceType === 'onedrive' ||
+                                 item.sourceType === 'googledrive' ||
                                  item.sourceType === 'local_file' ||
-                                 Boolean(item.oneDriveItemId);
+                                 Boolean(getCloudRef(item));
 
       if (hasPermanentSource && !hasPendingChanges) {
         candidateIndex = i;
@@ -315,8 +333,9 @@ export async function saveDocumentVersionSnapshot(
       ? [...rawExisting].sort((a, b) => b.timestamp - a.timestamp)
       : [];
 
-    // Migração de versões ao promover rascunho para OneDrive
-    if (doc.oneDriveItemId && doc.docId) {
+    // Migração de versões ao promover rascunho para nuvem (Google Drive ou OneDrive)
+    const cloudRef = getCloudRef(doc);
+    if (cloudRef && doc.docId) {
       const legacyDraftId = `draft:${doc.docId}`;
       if (legacyDraftId !== id) {
         const draftVersions = await get<DocumentVersionSnapshot[]>(`${DOC_VERSIONS_KEY_PREFIX}${legacyDraftId}`).catch(
@@ -453,15 +472,17 @@ export async function saveRecentDocument(
     }
 
     // 1. Grava o documento completo na sua chave individual no IndexedDB (nunca grava stub vazio)
+    const cloudRef = getCloudRef(doc);
     if (!(doc.storedInDb && isEmptyIncoming)) {
       await set(`${DOC_KEY_PREFIX}${id}`, {
         ...doc,
-        docId: doc.docId || id.replace(/^(onedrive:|draft:|file:)/, ''),
+        ...(cloudRef ? withCloudRef(cloudRef.provider, cloudRef.itemId) : {}),
+        docId: doc.docId || id.replace(/^(onedrive:|googledrive:|draft:|file:)/, ''),
       });
     }
 
-    // 2. Promoção de rascunho: se era draft e agora tem OneDrive/arquivo, descarta o rascunho antigo
-    if (doc.oneDriveItemId && doc.docId) {
+    // 2. Promoção de rascunho: se era draft e agora tem nuvem/arquivo, descarta o rascunho antigo
+    if (cloudRef && doc.docId) {
       const legacyDraftId = `draft:${doc.docId}`;
       if (legacyDraftId !== id) {
         await del(`${DOC_KEY_PREFIX}${legacyDraftId}`).catch(() => {});
@@ -474,7 +495,7 @@ export async function saveRecentDocument(
     // 3. Atualiza o índice leve
     const existingIndex = await getRecentDocuments();
     const existingIndexItem = existingIndex.find(
-      (item) => item.id === id || (doc.oneDriveItemId && item.oneDriveItemId === doc.oneDriveItemId)
+      (item) => item.id === id || isSameCloudRef(cloudRef, getCloudRef(item))
     );
 
     // lastOpenedAt: mantém o horário original se já existia; só define agora se for novo no histórico
@@ -496,7 +517,9 @@ export async function saveRecentDocument(
       title: doc.title || 'Sem Título.md',
       content: '', // Índice leve não duplica texto integral em memória/array
       sourceType,
-      oneDriveItemId: doc.oneDriveItemId || null,
+      oneDriveItemId: cloudRef?.provider === 'onedrive' ? cloudRef.itemId : null,
+      cloudProvider: cloudRef?.provider ?? null,
+      cloudItemId: cloudRef?.itemId ?? null,
       lastSavedAt: doc.lastSavedAt || existingIndexItem?.lastSavedAt || null,
       lastOpenedAt,
       lastModifiedAt: resolvedLastModified,
@@ -511,8 +534,8 @@ export async function saveRecentDocument(
 
     // Remove item antigo da lista (ou rascunho promovido) para reinserir
     const filtered = existingIndex.filter((item) => {
-      if (doc.oneDriveItemId && item.oneDriveItemId) {
-        return item.oneDriveItemId !== doc.oneDriveItemId;
+      if (cloudRef && isSameCloudRef(cloudRef, getCloudRef(item))) {
+        return false;
       }
       if (doc.docId && item.id === `draft:${doc.docId}`) {
         return false;
@@ -615,15 +638,18 @@ export async function loadRecentDocumentWithCloudSync(
   item: RecentDocumentItem
 ): Promise<{ doc: DocumentState; updatedFromCloud: boolean; warning?: string }> {
   const cachedFullDoc = await getDocumentFullData(item.id);
+  const cloudRef = getCloudRef(item);
 
-  // Se não for arquivo do OneDrive (rascunho ou arquivo local)
-  if (!item.oneDriveItemId) {
+  // Se não for arquivo na nuvem (rascunho ou arquivo local)
+  if (!cloudRef) {
     const rev = cachedFullDoc?.revision ?? item.revision ?? 0;
     const srcRev = cachedFullDoc?.sourceRevision ?? item.sourceRevision ?? rev;
     const doc: DocumentState = {
       title: item.title,
       content: cachedFullDoc?.content || item.content || '',
       oneDriveItemId: null,
+      cloudProvider: null,
+      cloudItemId: null,
       lastSavedAt: item.lastSavedAt,
       isDirty: false,
       revision: rev,
@@ -639,11 +665,14 @@ export async function loadRecentDocumentWithCloudSync(
     return { doc, updatedFromCloud: false };
   }
 
-  // Arquivo do OneDrive: tenta buscar conteúdo mais recente
+  // Arquivo na nuvem (Google Drive ou OneDrive): tenta buscar conteúdo mais recente
+  const adapter = getCloudProvider(cloudRef.provider);
+  const providerLabel = getCloudProviderLabel(cloudRef.provider);
+
   try {
     const [freshestContent, metadata] = await Promise.all([
-      downloadOneDriveFile(item.oneDriveItemId),
-      getOneDriveItemMetadata(item.oneDriveItemId).catch(() => null),
+      adapter.downloadFile(cloudRef.itemId),
+      adapter.getItemMetadata(cloudRef.itemId).catch(() => null),
     ]);
 
     const resolvedCloudModified = metadata?.lastModifiedDateTime || item.cloudLastModified || null;
@@ -651,7 +680,7 @@ export async function loadRecentDocumentWithCloudSync(
     const doc: DocumentState = {
       title: metadata?.name || item.title,
       content: freshestContent,
-      oneDriveItemId: item.oneDriveItemId,
+      ...withCloudRef(cloudRef.provider, cloudRef.itemId),
       lastSavedAt: new Date().toLocaleTimeString(),
       isDirty: false,
       revision: 0,
@@ -669,14 +698,14 @@ export async function loadRecentDocumentWithCloudSync(
 
     return { doc, updatedFromCloud: true };
   } catch (err: any) {
-    console.warn('Não foi possível sincronizar versão da nuvem agora. Carregando versão local do cache:', err);
+    console.warn(`Não foi possível sincronizar versão do ${providerLabel} agora. Carregando versão local do cache:`, err);
 
     const rev = cachedFullDoc?.revision ?? item.revision ?? 0;
     const srcRev = cachedFullDoc?.sourceRevision ?? item.sourceRevision ?? rev;
     const fallbackDoc: DocumentState = {
       title: item.title,
       content: cachedFullDoc?.content || item.content || '',
-      oneDriveItemId: item.oneDriveItemId,
+      ...withCloudRef(cloudRef.provider, cloudRef.itemId),
       lastSavedAt: item.lastSavedAt,
       isDirty: false,
       revision: rev,
@@ -684,6 +713,7 @@ export async function loadRecentDocumentWithCloudSync(
       draftRevision: cachedFullDoc?.draftRevision ?? item.draftRevision ?? rev,
       docId: cachedFullDoc?.docId || `doc-${Date.now()}`,
       cloudLastModified: item.cloudLastModified || null,
+      cloudETag: cachedFullDoc?.cloudETag ?? item.cloudETag ?? null,
       lastModifiedAt: cachedFullDoc?.lastModifiedAt ?? item.lastModifiedAt ?? null,
     };
 
@@ -692,7 +722,7 @@ export async function loadRecentDocumentWithCloudSync(
     return {
       doc: fallbackDoc,
       updatedFromCloud: false,
-      warning: 'Não foi possível conectar ao OneDrive no momento. Foi carregada a última versão salva no cache local.',
+      warning: `Não foi possível conectar ao ${providerLabel} no momento. Foi carregada a última versão salva no cache local.`,
     };
   }
 }

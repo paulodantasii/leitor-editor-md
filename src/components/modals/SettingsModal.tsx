@@ -1,21 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
-import {
-  getStoredClientId,
-  setStoredClientId,
-  loginWithOneDrive,
-  logoutOneDrive,
-} from '../../services/msalService';
+import { getCloudProvider } from '../../services/cloud/cloudRegistry';
+import { getCloudProviderLabel } from '../../services/cloud/cloudRef';
+import { isCloudError } from '../../services/cloud/cloudTypes';
 import { executeCleanAppReload } from '../../services/cleanReloadService';
 import { ReloadAppConfirmModal } from './ReloadAppConfirmModal';
 import { ModalBackButton, ModalCloseButton } from '../ui/ModalNavButtons';
+import { CloudProviderId } from '../../types';
 import {
-  Key,
-  Info,
   Check,
   Settings,
   Cloud,
+  HardDrive,
   LogIn,
   LogOut,
   RotateCw,
@@ -23,13 +20,15 @@ import {
   RefreshCw,
   History,
   ArrowRight,
+  Copy,
 } from 'lucide-react';
 
 export const SettingsModal: React.FC = () => {
   const {
     isSettingsModalOpen,
-    userProfile,
-    setUserProfile,
+    cloudAccounts,
+    cloudAuthStatus,
+    setCloudAccount,
     preferences,
     setPreferences,
     recentDocuments,
@@ -41,8 +40,9 @@ export const SettingsModal: React.FC = () => {
   } = useAppStore(
     useShallow((state) => ({
       isSettingsModalOpen: state.isSettingsModalOpen,
-      userProfile: state.userProfile,
-      setUserProfile: state.setUserProfile,
+      cloudAccounts: state.cloudAccounts,
+      cloudAuthStatus: state.cloudAuthStatus,
+      setCloudAccount: state.setCloudAccount,
       preferences: state.preferences,
       setPreferences: state.setPreferences,
       recentDocuments: state.recentDocuments,
@@ -56,18 +56,26 @@ export const SettingsModal: React.FC = () => {
 
   const autoSync = preferences.autoSync !== false;
 
-  const [clientId, setClientIdInput] = useState(getStoredClientId());
-  const [savedSuccess, setSavedSuccess] = useState(false);
-  const [isAuthLoading, setIsAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [googleClientId, setGoogleClientId] = useState('');
+  const [azureClientId, setAzureClientId] = useState('');
+  const [savedProviderKey, setSavedProviderKey] = useState<CloudProviderId | null>(null);
+  const [loadingProvider, setLoadingProvider] = useState<CloudProviderId | null>(null);
+  const [authErrors, setAuthErrors] = useState<Partial<Record<CloudProviderId, string>>>({});
+  const [copiedUri, setCopiedUri] = useState<CloudProviderId | null>(null);
   const [isReloadConfirmOpen, setIsReloadConfirmOpen] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
 
+  const googleOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const azureRedirectUri =
+    typeof window !== 'undefined' ? window.location.origin + import.meta.env.BASE_URL : '';
+
   useEffect(() => {
     if (isSettingsModalOpen) {
-      setClientIdInput(getStoredClientId());
-      setAuthError(null);
-      setSavedSuccess(false);
+      setGoogleClientId(getCloudProvider('googledrive').getStoredClientId());
+      setAzureClientId(getCloudProvider('onedrive').getStoredClientId());
+      setAuthErrors({});
+      setSavedProviderKey(null);
+      setCopiedUri(null);
       setIsReloadConfirmOpen(false);
       setIsReloading(false);
       void loadRecentDocuments();
@@ -103,49 +111,231 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
-  const handleSaveClientId = () => {
-    setStoredClientId(clientId.trim());
-    setSavedSuccess(true);
-    setAuthError(null);
+  const handleSaveClientId = (provider: CloudProviderId) => {
+    const raw = provider === 'googledrive' ? googleClientId : azureClientId;
+    getCloudProvider(provider).setStoredClientId(raw.trim());
+    setSavedProviderKey(provider);
+    setAuthErrors((prev) => ({ ...prev, [provider]: undefined }));
     setTimeout(() => {
-      setSavedSuccess(false);
+      setSavedProviderKey((cur) => (cur === provider ? null : cur));
     }, 1500);
   };
 
-  const handleLogin = async () => {
-    // Salva automaticamente o Client ID digitado antes de autenticar, caso tenha sido preenchido
-    if (clientId.trim()) {
-      setStoredClientId(clientId.trim());
-    }
-    setIsAuthLoading(true);
-    setAuthError(null);
+  const handleCopyUri = async (provider: CloudProviderId, value: string) => {
     try {
-      const profile = await loginWithOneDrive();
-      if (profile) {
-        setUserProfile(profile);
-      }
-    } catch (err: any) {
-      if (err.message === 'CLIENT_ID_REQUIRED') {
-        setAuthError('Informe e salve o Client ID do aplicativo Azure abaixo antes de conectar.');
-      } else {
-        setAuthError(err.message || 'Falha ao conectar com a conta Microsoft.');
-      }
-    } finally {
-      setIsAuthLoading(false);
+      await navigator.clipboard.writeText(value);
+      setCopiedUri(provider);
+      setTimeout(() => {
+        setCopiedUri((cur) => (cur === provider ? null : cur));
+      }, 1500);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
-  const handleLogout = async () => {
-    setIsAuthLoading(true);
-    setAuthError(null);
-    try {
-      await logoutOneDrive();
-      setUserProfile(null);
-    } catch (err: any) {
-      setAuthError(err.message || 'Erro ao desconectar conta.');
-    } finally {
-      setIsAuthLoading(false);
+  const handleLogin = async (provider: CloudProviderId, isReconnect: boolean) => {
+    const raw = provider === 'googledrive' ? googleClientId : azureClientId;
+    const adapter = getCloudProvider(provider);
+    if (raw.trim()) {
+      adapter.setStoredClientId(raw.trim());
     }
+    setLoadingProvider(provider);
+    setAuthErrors((prev) => ({ ...prev, [provider]: undefined }));
+    try {
+      const profile = isReconnect ? await adapter.reconnect() : await adapter.login();
+      if (profile || isReconnect) {
+        setCloudAccount(provider, profile || cloudAccounts[provider], 'connected');
+      }
+    } catch (err: any) {
+      if (err?.message === 'CLIENT_ID_REQUIRED' || (isCloudError(err) && err.code === 'CLIENT_ID_REQUIRED')) {
+        setAuthErrors((prev) => ({
+          ...prev,
+          [provider]: `Informe e salve o Client ID do ${getCloudProviderLabel(provider)} abaixo antes de conectar.`,
+        }));
+      } else if (isCloudError(err) && err.code === 'CANCELLED') {
+        // usuário fechou popup
+      } else {
+        setAuthErrors((prev) => ({
+          ...prev,
+          [provider]: err?.message || `Falha ao conectar com ${getCloudProviderLabel(provider)}.`,
+        }));
+      }
+    } finally {
+      setLoadingProvider(null);
+    }
+  };
+
+  const handleLogout = async (provider: CloudProviderId) => {
+    setLoadingProvider(provider);
+    setAuthErrors((prev) => ({ ...prev, [provider]: undefined }));
+    try {
+      await getCloudProvider(provider).logout();
+      setCloudAccount(provider, null, 'disconnected');
+    } catch (err: any) {
+      setAuthErrors((prev) => ({
+        ...prev,
+        [provider]: err?.message || 'Erro ao desconectar conta.',
+      }));
+    } finally {
+      setLoadingProvider(null);
+    }
+  };
+
+  const renderProviderBlock = (provider: CloudProviderId) => {
+    const isGoogle = provider === 'googledrive';
+    const label = getCloudProviderLabel(provider);
+    const profile = cloudAccounts[provider];
+    const status = cloudAuthStatus[provider];
+    const clientIdVal = isGoogle ? googleClientId : azureClientId;
+    const setClientIdVal = isGoogle ? setGoogleClientId : setAzureClientId;
+    const isBusy = loadingProvider === provider;
+    const errText = authErrors[provider];
+    const uriToCopy = isGoogle ? googleOrigin : azureRedirectUri;
+    const uriLabel = isGoogle ? 'Origem JavaScript autorizada:' : 'URI de redirecionamento (SPA):';
+
+    return (
+      <div
+        key={provider}
+        className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 rounded-xl space-y-3"
+      >
+        {/* Linha da Conta + Status */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                isGoogle
+                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-sky-100 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
+              }`}
+            >
+              {isGoogle ? <HardDrive className="w-4 h-4" /> : <Cloud className="w-4 h-4" />}
+            </div>
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  {label}
+                </span>
+                <span
+                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                    status === 'connected'
+                      ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                      : status === 'expired'
+                      ? 'bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300'
+                      : 'bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {status === 'connected'
+                    ? 'Conectado'
+                    : status === 'expired'
+                    ? 'Sessão expirada'
+                    : 'Desconectado'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {profile ? `${profile.name} (${profile.email})` : 'Nenhuma conta conectada'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {status === 'expired' && (
+              <button
+                type="button"
+                onClick={() => handleLogin(provider, true)}
+                disabled={isBusy}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${isBusy ? 'animate-spin' : ''}`} />
+                <span>Reconectar</span>
+              </button>
+            )}
+
+            {profile ? (
+              <button
+                type="button"
+                onClick={() => handleLogout(provider)}
+                disabled={isBusy}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sair</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleLogin(provider, false)}
+                disabled={isBusy}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold text-white shadow-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 ${
+                  isGoogle ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-sky-600 hover:bg-sky-700'
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Conectar</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Input Client ID */}
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={clientIdVal}
+            onChange={(e) => setClientIdVal(e.target.value)}
+            placeholder={
+              isGoogle
+                ? 'Google OAuth Client ID (ex: 123456-abc.apps.googleusercontent.com)'
+                : 'Azure Client ID (ex: 00000000-0000-0000-0000-000000000000)'
+            }
+            className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <button
+            type="button"
+            onClick={() => handleSaveClientId(provider)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            {savedProviderKey === provider ? (
+              <>
+                <Check className="w-3.5 h-3.5" /> Salvo!
+              </>
+            ) : (
+              'Salvar Chave'
+            )}
+          </button>
+        </div>
+
+        {/* Dica de Origem / URI com 1 clique para copiar */}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 px-2.5 py-1.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70">
+          <span className="truncate">
+            <span className="font-medium">{uriLabel}</span>{' '}
+            <code className="font-mono text-slate-700 dark:text-slate-300">{uriToCopy}</code>
+          </span>
+          <button
+            type="button"
+            onClick={() => handleCopyUri(provider, uriToCopy)}
+            className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            {copiedUri === provider ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-500" /> Copiado
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" /> Copiar
+              </>
+            )}
+          </button>
+        </div>
+
+        {errText && (
+          <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-lg p-2.5 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errText}</span>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -180,118 +370,31 @@ export const SettingsModal: React.FC = () => {
           <ModalCloseButton onClick={() => closeAllModals()} />
         </div>
 
-        {/* Seção 1: Conta OneDrive */}
+        {/* Seção 1: Contas na Nuvem (Google Drive & OneDrive) */}
         <div className="space-y-3">
           <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            <Cloud className="w-3.5 h-3.5 text-sky-500" />
-            <span>Conta Microsoft OneDrive</span>
+            <Cloud className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Contas na Nuvem (Google Drive &amp; OneDrive)</span>
           </div>
 
-          <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 rounded-xl flex items-center justify-between gap-3">
-            {userProfile ? (
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-full bg-sky-600 text-white font-bold flex items-center justify-center text-sm shadow-xs shrink-0">
-                  {userProfile.name.charAt(0).toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">
-                    {userProfile.name}
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {userProfile.email}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Nenhuma conta conectada. Conecte seu OneDrive para abrir e sincronizar arquivos na nuvem.
-              </div>
-            )}
-
-            {userProfile ? (
-              <button
-                type="button"
-                onClick={handleLogout}
-                disabled={isAuthLoading}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sair</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleLogin}
-                disabled={isAuthLoading}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white shadow-xs flex items-center gap-1.5 transition-all shrink-0 cursor-pointer"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Conectar</span>
-              </button>
-            )}
-          </div>
-
-          {authError && (
-            <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-xl p-3 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{authError}</span>
-            </div>
-          )}
+          {renderProviderBlock('googledrive')}
+          {renderProviderBlock('onedrive')}
         </div>
 
-        {/* Seção 2: Client ID do Azure */}
-        <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-700/70">
-          <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            <Key className="w-3.5 h-3.5 text-blue-500" />
-            <span>Credencial de Integração (Client ID)</span>
-          </div>
-
-          <div className="bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-xl p-3 flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-            <div className="text-xs text-blue-900 dark:text-blue-200 leading-relaxed">
-              Para sincronizar com o OneDrive, informe o <strong>Client ID</strong> registrado no portal <strong>Microsoft Entra ID (Azure AD)</strong>. O aplicativo funciona 100% offline se preferir usar apenas arquivos locais.
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={clientId}
-              onChange={(e) => setClientIdInput(e.target.value)}
-              placeholder="ex: 00000000-0000-0000-0000-000000000000"
-              className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <button
-              type="button"
-              onClick={handleSaveClientId}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              {savedSuccess ? (
-                <>
-                  <Check className="w-3.5 h-3.5" /> Salvo!
-                </>
-              ) : (
-                'Salvar Chave'
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Seção 3: Sincronização & Backups */}
+        {/* Seção 2: Sincronização & Backups */}
         <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-700/70">
           <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             <RefreshCw className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Sincronização & Backups</span>
+            <span>Sincronização &amp; Backups</span>
           </div>
 
-          {/* Toggle de Sincronização Automática */}
           <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 rounded-xl flex items-start justify-between gap-4">
             <div className="space-y-1">
               <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
                 Sincronização Automática
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Sincroniza alterações automaticamente em segundo plano tanto em arquivos locais quanto no OneDrive. Quando desativada, use o botão <strong>Sincronizar</strong> (ou Ctrl+S) para enviar ou puxar atualizações manualmente.
+                Sincroniza alterações automaticamente em segundo plano em arquivos locais, Google Drive e OneDrive. Quando desativada, use o botão <strong>Sincronizar</strong> (ou Ctrl+S) manualmente.
               </p>
             </div>
             <button
@@ -312,7 +415,6 @@ export const SettingsModal: React.FC = () => {
             </button>
           </div>
 
-          {/* Cofre de Backups (Histórico de Versões) */}
           <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 rounded-xl flex items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
@@ -345,10 +447,10 @@ export const SettingsModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Seção 4: Sistema & Cache */}
+        {/* Seção 3: Sistema & Cache */}
         <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-700/70">
           <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Sistema & Atualização
+            Sistema &amp; Atualização
           </div>
           <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 rounded-xl flex items-center justify-between gap-3">
             <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">

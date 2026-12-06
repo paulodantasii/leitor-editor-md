@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
-import { getOneDriveItemMetadata, downloadOneDriveFile } from '../services/oneDriveService';
+import { getCloudProvider } from '../services/cloud/cloudRegistry';
+import { getCloudProviderLabel, getCloudRef } from '../services/cloud/cloudRef';
+import { isCloudError } from '../services/cloud/cloudTypes';
 import { saveRecentDocument } from '../services/recentDocumentsService';
 import { saveCoordinator } from '../services/saveCoordinator';
 import { hasPendingBridgeChanges, flushPendingEditorContent } from '../services/editorContentBridge';
@@ -11,6 +13,7 @@ const AUTOSAVE_HIGHLIGHT_DELAY_MS = 1500; // 1.5 segundo após grifo em modo lei
 const DRAFT_SYNC_DELAY_MS = 1200; // 1.2 segundo para confirmar rascunho salvo no cache
 const AUTOSAVE_MAX_WAIT_MS = 30000; // 30 segundos de max-wait durante digitação contínua
 const CLOUD_POLL_INTERVAL_MS = 10000; // Polling ativo a cada 10 segundos enquanto aberto na tela
+const MAX_POLL_INTERVAL_MS = 60000; // Teto de backoff para polling em erros transitórios
 const RETRY_BACKOFF_DELAYS = [5000, 15000, 60000]; // 5s -> 15s -> 60s
 
 export function useAutoSaveAndSync() {
@@ -20,6 +23,8 @@ export function useAutoSaveAndSync() {
     setSyncStatus,
     setSyncNotification,
     setCloudConflict,
+    setCloudAuthStatus,
+    cloudAuthStatus,
     fileHandle,
     isEditable,
     autoSync,
@@ -30,6 +35,8 @@ export function useAutoSaveAndSync() {
       setSyncStatus: state.setSyncStatus,
       setSyncNotification: state.setSyncNotification,
       setCloudConflict: state.setCloudConflict,
+      setCloudAuthStatus: state.setCloudAuthStatus,
+      cloudAuthStatus: state.cloudAuthStatus,
       fileHandle: state.fileHandle,
       isEditable: state.isEditable,
       autoSync: state.preferences.autoSync !== false,
@@ -40,10 +47,16 @@ export function useAutoSaveAndSync() {
   const maxWaitTimerRef = useRef<NodeJS.Timeout | null>(null);
   const retryTimerRef = useRef<NodeJS.Timeout | null>(null);
   const retryAttemptRef = useRef<number>(0);
+  const pollFailureCountRef = useRef<number>(0);
+  const nextPollAllowedAtRef = useRef<number>(0);
   const isCheckingCloudRef = useRef(false);
   const currentDocRef = useRef(currentDoc);
   const autoSyncRef = useRef(autoSync);
   const isDirtySinceRef = useRef<number | null>(null);
+
+  const activeCloudRef = getCloudRef(currentDoc);
+  const activeCloudKey = activeCloudRef ? `${activeCloudRef.provider}:${activeCloudRef.itemId}` : null;
+  const activeCloudAuthStatus = activeCloudRef ? cloudAuthStatus[activeCloudRef.provider] : 'disconnected';
 
   // Mantém refs sincronizadas para evitar closures antigas
   useEffect(() => {
@@ -75,7 +88,7 @@ export function useAutoSaveAndSync() {
     };
   }, []);
 
-  // 2. Política Inteligente de Autosave (OneDrive e Arquivo Local com Handle)
+  // 2. Política Inteligente de Autosave (Google Drive, OneDrive e Arquivo Local com Handle)
   useEffect(() => {
     if (!currentDoc) {
       if (debounceTimerRef.current) {
@@ -90,11 +103,6 @@ export function useAutoSaveAndSync() {
       return;
     }
 
-    // Enquanto o TiptapEditor possuir edições em memória aguardando ociosidade real do usuário
-    // para serializar o Markdown (getMarkdown), não disparamos o timer curto do autosave para
-    // não travar a thread principal no meio da digitação, exclusão de caracteres ou formatação.
-    // Assim que o TiptapEditor concluir o flushContent(), currentDoc.content e currentDoc.revision
-    // mudarão na store com hasPendingBridgeChanges() === false, reexecutando este efeito.
     if (hasPendingBridgeChanges()) {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
@@ -103,7 +111,8 @@ export function useAutoSaveAndSync() {
       return;
     }
 
-    const hasWritableSource = Boolean(currentDoc.oneDriveItemId || fileHandle || currentDoc.fileHandle);
+    const cloudRef = getCloudRef(currentDoc);
+    const hasWritableSource = Boolean(cloudRef || fileHandle || currentDoc.fileHandle);
     const hasPendingDraft = !hasWritableSource && (currentDoc.revision ?? 0) > (currentDoc.draftRevision ?? 0);
 
     // Se for rascunho local com edições já consolidadas na store, confirma no cache após breve pausa
@@ -125,7 +134,7 @@ export function useAutoSaveAndSync() {
       };
     }
 
-    // Se a sincronização automática estiver desativada globalmente, não grava em arquivo local nem OneDrive
+    // Se a sincronização automática estiver desativada globalmente, não grava em arquivo local nem nuvem
     if (!autoSync) {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
@@ -167,7 +176,6 @@ export function useAutoSaveAndSync() {
         debounceTimerRef.current = null;
       }
       if (hasPendingBridgeChanges()) {
-        // Usuário voltou a editar no editor; aguarda o flush ocioso do TiptapEditor
         return;
       }
       if (maxWaitTimerRef.current) {
@@ -179,8 +187,13 @@ export function useAutoSaveAndSync() {
       const result = await saveCoordinator.save({ interactive: false });
       if (result.status === 'ok') {
         retryAttemptRef.current = 0;
+      } else if (result.status === 'auth') {
+        // Sessão expirada: não entra em loop de retentativas em segundo plano; aguarda reconexão manual
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
       } else if (result.status === 'error' || result.status === 'offline') {
-        // Agendar retentativa com backoff
         const attempt = retryAttemptRef.current;
         const delay = RETRY_BACKOFF_DELAYS[Math.min(attempt, RETRY_BACKOFF_DELAYS.length - 1)];
         retryAttemptRef.current = attempt + 1;
@@ -221,7 +234,7 @@ export function useAutoSaveAndSync() {
     currentDoc?.revision,
     currentDoc?.draftRevision,
     currentDoc?.isDirty,
-    currentDoc?.oneDriveItemId,
+    activeCloudKey,
     fileHandle,
     currentDoc?.fileHandle,
     isEditable,
@@ -235,7 +248,7 @@ export function useAutoSaveAndSync() {
       const doc = currentDocRef.current;
       if (!doc) return;
       const state = useAppStore.getState();
-      const hasSource = Boolean(doc.oneDriveItemId || state.fileHandle || doc.fileHandle);
+      const hasSource = Boolean(getCloudRef(doc) || state.fileHandle || doc.fileHandle);
 
       if (doc.isDirty && hasSource) {
         saveCoordinator.save({ interactive: false });
@@ -253,8 +266,9 @@ export function useAutoSaveAndSync() {
     };
 
     const handleOnline = () => {
-      // Reconectou: tenta enviar imediatamente qualquer alteração pendente
       retryAttemptRef.current = 0;
+      pollFailureCountRef.current = 0;
+      nextPollAllowedAtRef.current = 0;
       handleImmediateSaveIfDirty();
     };
 
@@ -270,20 +284,38 @@ export function useAutoSaveAndSync() {
     };
   }, []);
 
-  // 4. Polling Ativo do OneDrive com eTag (Detecção Precisa de Conflitos)
+  // 4. Polling Ativo Multi-Nuvem (Google Drive e OneDrive) com detecção de conflitos e proteção contra race conditions
   useEffect(() => {
-    if (!autoSync) return;
+    if (!autoSync || !activeCloudRef) return;
+    if (activeCloudAuthStatus !== 'connected') return;
+
+    pollFailureCountRef.current = 0;
+    nextPollAllowedAtRef.current = 0;
 
     const checkCloudFreshness = async () => {
       if (!autoSyncRef.current) return;
+      if (Date.now() < nextPollAllowedAtRef.current) return;
+
       const doc = currentDocRef.current;
-      if (!doc || !doc.oneDriveItemId || !navigator.onLine || saveCoordinator.isSaving()) return;
+      const cloudRef = getCloudRef(doc);
+      if (!doc || !cloudRef || !navigator.onLine || saveCoordinator.isSaving()) return;
+
+      const authNow = useAppStore.getState().cloudAuthStatus[cloudRef.provider];
+      if (authNow !== 'connected') return;
 
       if (isCheckingCloudRef.current) return;
       isCheckingCloudRef.current = true;
 
+      const docIdAtStart = doc.docId;
+      const docRevAtStart = doc.revision ?? 0;
+      const adapter = getCloudProvider(cloudRef.provider);
+      const providerLabel = getCloudProviderLabel(cloudRef.provider);
+
       try {
-        const metadata = await getOneDriveItemMetadata(doc.oneDriveItemId);
+        const metadata = await adapter.getItemMetadata(cloudRef.itemId, { interactive: false });
+        pollFailureCountRef.current = 0;
+        nextPollAllowedAtRef.current = 0;
+
         const cloudModified = metadata.lastModifiedDateTime;
         const cloudETag = metadata.eTag;
 
@@ -298,27 +330,50 @@ export function useAutoSaveAndSync() {
           return;
         }
 
-        // Compara por eTag (exato); se não houver eTag, compara horário com margem de 1s
         const isDifferent = doc.cloudETag
-          ? cloudETag && cloudETag !== doc.cloudETag
+          ? Boolean(cloudETag && cloudETag !== doc.cloudETag)
           : new Date(cloudModified).getTime() > new Date(doc.cloudLastModified || 0).getTime() + 1000;
 
-        if (isDifferent) {
-          if (!doc.isDirty) {
-            // Sincronização suave e automática: baixa e atualiza na tela
-            setSyncStatus('saving');
-            const freshContent = await downloadOneDriveFile(doc.oneDriveItemId);
+        if (!isDifferent) return;
 
-            if (doc.content && doc.content !== freshContent) {
-              await saveRecentDocument(doc, 'sync');
-            }
+        const freshContent = await adapter.downloadFile(cloudRef.itemId, { interactive: false });
 
-            const nowFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        // Re-verifica o estado mais atual após o download para evitar race condition caso o usuário
+        // tenha digitado ou trocado de aba enquanto o arquivo era baixado
+        const latest = useAppStore.getState().document;
+        if (!latest || latest.docId !== docIdAtStart) {
+          return;
+        }
 
-            const updatedTitle = metadata.name || doc.title;
-            const nextRev = (doc.revision ?? 0) + 1;
+        const userEditedDuringFetch =
+          latest.isDirty ||
+          (latest.revision ?? 0) > docRevAtStart ||
+          hasPendingBridgeChanges();
 
-            setDocument({
+        if (!userEditedDuringFetch) {
+          if (latest.content && latest.content !== freshContent) {
+            await saveRecentDocument(latest, 'sync');
+          }
+
+          const nowFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const updatedTitle = metadata.name || latest.title;
+          const nextRev = (latest.revision ?? 0) + 1;
+
+          setDocument({
+            title: updatedTitle,
+            content: freshContent,
+            cloudLastModified: cloudModified,
+            cloudETag: cloudETag || null,
+            lastSavedAt: nowFormatted,
+            isDirty: false,
+            revision: nextRev,
+            sourceRevision: nextRev,
+            draftRevision: Math.max(latest.draftRevision ?? 0, nextRev),
+          });
+
+          await saveRecentDocument(
+            {
+              ...latest,
               title: updatedTitle,
               content: freshContent,
               cloudLastModified: cloudModified,
@@ -327,38 +382,33 @@ export function useAutoSaveAndSync() {
               isDirty: false,
               revision: nextRev,
               sourceRevision: nextRev,
-              draftRevision: Math.max(doc.draftRevision ?? 0, nextRev),
-            });
+              draftRevision: Math.max(latest.draftRevision ?? 0, nextRev),
+            },
+            'sync'
+          );
 
-            await saveRecentDocument(
-              {
-                ...doc,
-                title: updatedTitle,
-                content: freshContent,
-                cloudLastModified: cloudModified,
-                cloudETag: cloudETag || null,
-                lastSavedAt: nowFormatted,
-                isDirty: false,
-                revision: nextRev,
-                sourceRevision: nextRev,
-                draftRevision: Math.max(doc.draftRevision ?? 0, nextRev),
-              },
-              'sync'
-            );
-
-            setSyncStatus('saved');
-            setSyncNotification(`Documento atualizado com a versão mais recente da nuvem (${nowFormatted})`);
-          } else {
-            // Conflito real: usuário tem edições locais não salvas E a nuvem mudou
-            const freshContent = await downloadOneDriveFile(doc.oneDriveItemId);
-            setCloudConflict({
-              cloudModified,
-              cloudContent: freshContent,
-            });
-          }
+          setSyncStatus('saved');
+          setSyncNotification(`Documento atualizado com a versão mais recente do ${providerLabel} (${nowFormatted})`);
+        } else {
+          // Conflito real: usuário tem edições locais não salvas E a nuvem mudou
+          setCloudConflict({
+            cloudModified,
+            cloudContent: freshContent,
+          });
         }
-      } catch (err) {
-        // Silenciosamente ignora erros transitórios de rede em segundo plano
+      } catch (err: any) {
+        if (isCloudError(err) && (err.code === 'AUTH_REQUIRED' || err.code === 'CLIENT_ID_REQUIRED')) {
+          setCloudAuthStatus(cloudRef.provider, 'expired');
+          setSyncStatus('auth-expired');
+          return;
+        }
+        // Backoff progressivo no polling em erros transitórios (10s -> 20s -> 40s -> 60s)
+        pollFailureCountRef.current += 1;
+        const backoff = Math.min(
+          CLOUD_POLL_INTERVAL_MS * Math.pow(2, pollFailureCountRef.current - 1),
+          MAX_POLL_INTERVAL_MS
+        );
+        nextPollAllowedAtRef.current = Date.now() + backoff;
       } finally {
         isCheckingCloudRef.current = false;
       }
@@ -392,5 +442,14 @@ export function useAutoSaveAndSync() {
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [currentDoc?.oneDriveItemId, autoSync, setDocument, setSyncStatus, setSyncNotification, setCloudConflict]);
+  }, [
+    activeCloudKey,
+    activeCloudAuthStatus,
+    autoSync,
+    setDocument,
+    setSyncStatus,
+    setSyncNotification,
+    setCloudConflict,
+    setCloudAuthStatus,
+  ]);
 }

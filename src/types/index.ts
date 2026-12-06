@@ -22,7 +22,10 @@ export interface UserPreferences {
   fixedReadingWpm?: number;
 }
 
-export type SyncStatus = 'idle' | 'saving' | 'saved' | 'offline-pending' | 'error';
+export type SyncStatus = 'idle' | 'saving' | 'saved' | 'offline-pending' | 'auth-expired' | 'error';
+
+export type CloudProviderId = 'onedrive' | 'googledrive';
+export type CloudAuthStatus = 'disconnected' | 'connected' | 'expired';
 
 export type SaveResultStatus = 'ok' | 'conflict' | 'offline' | 'auth' | 'error' | 'cancelled';
 
@@ -36,6 +39,8 @@ export interface DocumentState {
   title: string;
   content: string;
   oneDriveItemId: string | null;
+  cloudProvider?: CloudProviderId | null;
+  cloudItemId?: string | null;
   lastSavedAt: string | null;
   isDirty: boolean;
   revision: number;
@@ -63,6 +68,8 @@ export interface TabItem {
   isDirty: boolean;
   docId: string;
   oneDriveItemId?: string | null;
+  cloudProvider?: CloudProviderId | null;
+  cloudItemId?: string | null;
   fileHandle?: any | null;
   groupId?: string | null;
   kind?: 'doc' | 'home'; // undefined = 'doc'. 'home' = aba Início (sem documento)
@@ -76,6 +83,8 @@ export interface OpenTabsSession {
     title: string;
     docId: string;
     oneDriveItemId: string | null;
+    cloudProvider?: CloudProviderId | null;
+    cloudItemId?: string | null;
     isDirty: boolean;
     groupId?: string | null;
     kind?: 'doc' | 'home';
@@ -83,16 +92,19 @@ export interface OpenTabsSession {
   groups?: TabGroup[];
 }
 
-export interface OneDriveItem {
+export interface CloudItem {
   id: string;
   name: string;
+  provider?: CloudProviderId;
   size?: number;
-  folder?: { childCount: number };
+  folder?: { childCount?: number };
   file?: { mimeType: string };
   lastModifiedDateTime: string;
   eTag?: string;
   parentReference?: { id?: string; path?: string };
 }
+
+export type OneDriveItem = CloudItem;
 
 export interface UserProfile {
   name: string;
@@ -100,7 +112,7 @@ export interface UserProfile {
   avatarUrl?: string;
 }
 
-export type DocumentSourceType = 'onedrive' | 'local_file' | 'draft';
+export type DocumentSourceType = 'onedrive' | 'googledrive' | 'local_file' | 'draft';
 
 export type VersionSnapshotReason = 'open' | 'sync' | 'edit' | 'conflict';
 
@@ -119,6 +131,8 @@ export interface RecentDocumentItem {
   content: string;
   sourceType?: DocumentSourceType;
   oneDriveItemId: string | null;
+  cloudProvider?: CloudProviderId | null;
+  cloudItemId?: string | null;
   lastSavedAt: string | null;
   lastOpenedAt: number;
   lastModifiedAt?: number;

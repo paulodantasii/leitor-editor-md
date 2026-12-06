@@ -1,7 +1,7 @@
 {
   "name": "Leitor & Editor Markdown",
   "short_name": "Leitor MD",
-  "description": "Leitor, Marcador e Editor de documentos Markdown com suporte ao OneDrive.",
+  "description": "Leitor, Marcador e Editor de documentos Markdown com suporte ao Google Drive e OneDrive.",
   "start_url": "/leitor-editor-md/",
   "scope": "/leitor-editor-md/",
   "id": "/leitor-editor-md/",

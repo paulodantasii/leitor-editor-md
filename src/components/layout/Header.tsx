@@ -26,6 +26,8 @@ import { flushPendingEditorContent } from '../../services/editorContentBridge';
 import { saveActiveDocument } from '../../services/documentSaveService';
 import { SaveDestinationModal } from '../modals/SaveDestinationModal';
 import { saveCoordinator } from '../../services/saveCoordinator';
+import { getCloudProvider } from '../../services/cloud/cloudRegistry';
+import { getCloudProviderLabel, getCloudRef } from '../../services/cloud/cloudRef';
 import { TabItem } from '../../types';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { TabBar } from './TabBar';
@@ -40,6 +42,8 @@ export const Header: React.FC = () => {
       isDirty: state.document?.isDirty || false,
       lastSavedAt: state.document?.lastSavedAt || null,
       oneDriveItemId: state.document?.oneDriveItemId || null,
+      cloudProvider: state.document?.cloudProvider || null,
+      cloudItemId: state.document?.cloudItemId || null,
       docId: state.document?.docId || '',
       revision: state.document?.revision ?? 0,
       draftRevision: state.document?.draftRevision ?? 0,
@@ -64,6 +68,8 @@ export const Header: React.FC = () => {
     isSaveDestinationModalOpen,
     setIsSaveDestinationModalOpen,
     cloudConflict,
+    cloudAuthStatus,
+    setCloudAccount,
     setSyncNotification,
     setIsInstallModalOpen,
     setIsSettingsModalOpen,
@@ -90,6 +96,8 @@ export const Header: React.FC = () => {
       isSaveDestinationModalOpen: state.isSaveDestinationModalOpen,
       setIsSaveDestinationModalOpen: state.setIsSaveDestinationModalOpen,
       cloudConflict: state.cloudConflict,
+      cloudAuthStatus: state.cloudAuthStatus,
+      setCloudAccount: state.setCloudAccount,
       setSyncNotification: state.setSyncNotification,
       setIsInstallModalOpen: state.setIsInstallModalOpen,
       setIsSettingsModalOpen: state.setIsSettingsModalOpen,
@@ -267,7 +275,7 @@ export const Header: React.FC = () => {
     const doc = useAppStore.getState().document;
     if (!doc) return false;
 
-    const hasSource = Boolean(doc.oneDriveItemId || fileHandle || doc.fileHandle);
+    const hasSource = Boolean(getCloudRef(doc) || fileHandle || doc.fileHandle);
     if (!hasSource) {
       setIsSaveDestinationModalOpen(true);
       return false;
@@ -285,6 +293,33 @@ export const Header: React.FC = () => {
         colorClass: 'text-rose-600 dark:text-rose-400 font-medium',
         badgeClass: 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800',
         isClickable: false,
+      };
+    }
+
+    const activeCloudRef = getCloudRef(currentDoc);
+    const activeProviderLabel = activeCloudRef ? getCloudProviderLabel(activeCloudRef.provider) : null;
+    const isProviderExpired = Boolean(
+      activeCloudRef &&
+        (syncStatus === 'auth-expired' || cloudAuthStatus[activeCloudRef.provider] === 'expired')
+    );
+
+    if (isProviderExpired && activeCloudRef) {
+      return {
+        text: 'Sessão expirada — reconectar',
+        subtext: `Sessão do ${activeProviderLabel} expirada. Clique para reconectar e sincronizar.`,
+        dotClass: 'bg-amber-500 animate-pulse',
+        colorClass: 'text-amber-600 dark:text-amber-400 font-medium hover:underline',
+        badgeClass: 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800',
+        isClickable: true,
+        action: async () => {
+          try {
+            const profile = await getCloudProvider(activeCloudRef.provider).reconnect();
+            setCloudAccount(activeCloudRef.provider, profile, 'connected');
+            await handleSaveFile();
+          } catch (err: any) {
+            showNotification(err?.message || `Não foi possível reconectar ao ${activeProviderLabel}.`, true);
+          }
+        },
       };
     }
 
@@ -322,7 +357,7 @@ export const Header: React.FC = () => {
       };
     }
 
-    const hasSource = Boolean(currentDoc.oneDriveItemId || fileHandle);
+    const hasSource = Boolean(activeCloudRef || fileHandle);
     const hasPendingChanges = hasSource ? currentDoc.isDirty : currentDoc.revision > currentDoc.draftRevision;
 
     if (hasPendingChanges) {
@@ -347,10 +382,10 @@ export const Header: React.FC = () => {
       };
     }
 
-    if (currentDoc.oneDriveItemId) {
+    if (activeCloudRef) {
       const timeStr = currentDoc.lastSavedAt ? ` às ${currentDoc.lastSavedAt}` : '';
       return {
-        text: 'Sincronizado no OneDrive',
+        text: `Sincronizado no ${activeProviderLabel}`,
         subtext: `Sincronizado na nuvem${timeStr}`,
         dotClass: 'bg-emerald-500/75 dark:bg-emerald-400/70',
         colorClass: 'text-slate-400 dark:text-slate-500 font-normal',
@@ -673,6 +708,9 @@ export const Header: React.FC = () => {
         isOpen={isSaveDestinationModalOpen}
         onClose={() => setIsSaveDestinationModalOpen(false)}
         documentTitle={activeTab?.title || currentDoc.title}
+        onSaveToGoogleDrive={() => {
+          navigateToModal({ modal: 'googledrive', mode: 'save_as' });
+        }}
         onSaveToOneDrive={() => {
           navigateToModal({ modal: 'onedrive', mode: 'save_as' });
         }}
