@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { getCloudProvider } from '../services/cloud/cloudRegistry';
 import { getCloudProviderLabel, getCloudRef } from '../services/cloud/cloudRef';
 import { isCloudError } from '../services/cloud/cloudTypes';
+import { areCloudETagsEqual } from '../services/cloud/cloudUtils';
 import { saveRecentDocument } from '../services/recentDocumentsService';
 import { saveCoordinator } from '../services/saveCoordinator';
 import { hasPendingBridgeChanges, flushPendingEditorContent } from '../services/editorContentBridge';
@@ -15,6 +16,176 @@ const AUTOSAVE_MAX_WAIT_MS = 30000; // 30 segundos de max-wait durante digitaç�
 const CLOUD_POLL_INTERVAL_MS = 10000; // Polling ativo a cada 10 segundos enquanto aberto na tela
 const MAX_POLL_INTERVAL_MS = 60000; // Teto de backoff para polling em erros transitórios
 const RETRY_BACKOFF_DELAYS = [5000, 15000, 60000]; // 5s -> 15s -> 60s
+
+export type CloudFreshnessOutcome =
+  | 'skipped'
+  | 'aborted'
+  | 'anchored'
+  | 'unchanged'
+  | 'updated'
+  | 'conflict';
+
+/**
+ * Verifica se há uma versão mais recente do documento ativo na nuvem,
+ * com revalidação pós-rede contra corridas com saveCoordinator e falsos conflitos.
+ */
+export async function checkCloudDocumentFreshness(): Promise<CloudFreshnessOutcome> {
+  const initialState = useAppStore.getState();
+  if (
+    typeof navigator !== 'undefined' &&
+    !navigator.onLine
+  ) {
+    return 'skipped';
+  }
+  if (saveCoordinator.isSaving() || initialState.cloudConflict) {
+    return 'skipped';
+  }
+
+  const initialDoc = initialState.document;
+  const cloudRef = getCloudRef(initialDoc);
+  if (!initialDoc || !cloudRef) {
+    return 'skipped';
+  }
+
+  if (initialState.cloudAuthStatus[cloudRef.provider] !== 'connected') {
+    return 'skipped';
+  }
+
+  const docIdAtStart = initialDoc.docId;
+  const docRevAtStart = initialDoc.revision ?? 0;
+  const epochAtStart = saveCoordinator.getSyncEpoch();
+  const adapter = getCloudProvider(cloudRef.provider);
+  const providerLabel = getCloudProviderLabel(cloudRef.provider);
+
+  const metadata = await adapter.getItemMetadata(cloudRef.itemId, { interactive: false });
+
+  // Revalidação crítica pós-metadata: aborta se um salvamento ocorreu ou iniciou durante a chamada
+  if (saveCoordinator.isSaving() || saveCoordinator.getSyncEpoch() !== epochAtStart) {
+    return 'aborted';
+  }
+
+  const stateAfterMeta = useAppStore.getState();
+  const currentDoc = stateAfterMeta.document;
+  if (!currentDoc || currentDoc.docId !== docIdAtStart || stateAfterMeta.cloudConflict) {
+    return 'aborted';
+  }
+
+  const cloudModified = metadata.lastModifiedDateTime;
+  const cloudETag = metadata.eTag;
+  if (!cloudModified) {
+    return 'unchanged';
+  }
+
+  // Ancoragem inicial se ainda não tiver eTag ou timestamp
+  if (!currentDoc.cloudETag && !currentDoc.cloudLastModified) {
+    stateAfterMeta.setDocument({
+      cloudLastModified: cloudModified,
+      cloudETag: cloudETag || null,
+    });
+    return 'anchored';
+  }
+
+  // Ignora eco do próprio upload recém-concluído por este dispositivo
+  if (cloudETag && saveCoordinator.isRecentLocalETag(cloudRef, cloudETag)) {
+    return 'unchanged';
+  }
+
+  const isDifferent =
+    currentDoc.cloudETag && cloudETag
+      ? !areCloudETagsEqual(cloudRef.provider, currentDoc.cloudETag, cloudETag)
+      : new Date(cloudModified).getTime() > new Date(currentDoc.cloudLastModified || 0).getTime() + 1000;
+
+  if (!isDifferent) {
+    // Migra silenciosamente formato legado (`gdv:...`) para o formato estável (`gdmd5:...`)
+    if (currentDoc.cloudETag && cloudETag && currentDoc.cloudETag !== cloudETag) {
+      stateAfterMeta.setDocument({ cloudETag });
+    }
+    return 'unchanged';
+  }
+
+  const freshContent = await adapter.downloadFile(cloudRef.itemId, { interactive: false });
+
+  // Revalidação crítica pós-download: evita race condition caso um save ou edição tenha ocorrido
+  if (saveCoordinator.isSaving() || saveCoordinator.getSyncEpoch() !== epochAtStart) {
+    return 'aborted';
+  }
+
+  const stateAfterDownload = useAppStore.getState();
+  const latest = stateAfterDownload.document;
+  if (!latest || latest.docId !== docIdAtStart || stateAfterDownload.cloudConflict) {
+    return 'aborted';
+  }
+
+  if (latest.cloudETag && cloudETag && areCloudETagsEqual(cloudRef.provider, latest.cloudETag, cloudETag)) {
+    return 'unchanged';
+  }
+
+  // Defesa contra falso conflito quando o conteúdo remoto é idêntico ao local
+  if (freshContent === latest.content) {
+    stateAfterDownload.setDocument({
+      cloudLastModified: cloudModified,
+      cloudETag: cloudETag || null,
+    });
+    return 'unchanged';
+  }
+
+  const userEditedDuringFetch =
+    latest.isDirty ||
+    (latest.revision ?? 0) > docRevAtStart ||
+    hasPendingBridgeChanges();
+
+  if (!userEditedDuringFetch) {
+    if (latest.content && latest.content !== freshContent) {
+      await saveRecentDocument(latest, 'sync');
+    }
+
+    const nowFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const updatedTitle = metadata.name || latest.title;
+    const nextRev = (latest.revision ?? 0) + 1;
+
+    stateAfterDownload.setDocument({
+      title: updatedTitle,
+      content: freshContent,
+      cloudLastModified: cloudModified,
+      cloudETag: cloudETag || null,
+      lastSavedAt: nowFormatted,
+      isDirty: false,
+      revision: nextRev,
+      sourceRevision: nextRev,
+      draftRevision: Math.max(latest.draftRevision ?? 0, nextRev),
+    });
+
+    await saveRecentDocument(
+      {
+        ...latest,
+        title: updatedTitle,
+        content: freshContent,
+        cloudLastModified: cloudModified,
+        cloudETag: cloudETag || null,
+        lastSavedAt: nowFormatted,
+        isDirty: false,
+        revision: nextRev,
+        sourceRevision: nextRev,
+        draftRevision: Math.max(latest.draftRevision ?? 0, nextRev),
+      },
+      'sync'
+    );
+
+    stateAfterDownload.setSyncStatus('saved');
+    stateAfterDownload.setSyncNotification(
+      `Documento atualizado com a versão mais recente do ${providerLabel} (${nowFormatted})`
+    );
+    return 'updated';
+  }
+
+  // Conflito real: usuário tem edições locais não salvas E a nuvem mudou com conteúdo diferente
+  stateAfterDownload.setCloudConflict({
+    cloudModified,
+    cloudContent: freshContent,
+    cloudETag: cloudETag || null,
+  });
+  return 'conflict';
+}
 
 export function useAutoSaveAndSync() {
   const {
@@ -58,6 +229,13 @@ export function useAutoSaveAndSync() {
   const activeCloudKey = activeCloudRef ? `${activeCloudRef.provider}:${activeCloudRef.itemId}` : null;
   const activeCloudAuthStatus = activeCloudRef ? cloudAuthStatus[activeCloudRef.provider] : 'disconnected';
 
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  };
+
   // Mantém refs sincronizadas para evitar closures antigas
   useEffect(() => {
     currentDocRef.current = currentDoc;
@@ -66,6 +244,12 @@ export function useAutoSaveAndSync() {
   useEffect(() => {
     autoSyncRef.current = autoSync;
   }, [autoSync]);
+
+  // Limpa retentativas pendentes ao trocar de documento ou provedor
+  useEffect(() => {
+    clearRetryTimer();
+    retryAttemptRef.current = 0;
+  }, [activeCloudKey, currentDoc?.docId]);
 
   // 1. Proteção contra fechamento acidental da página quando houver edições não salvas em qualquer aba aberta
   useEffect(() => {
@@ -144,10 +328,7 @@ export function useAutoSaveAndSync() {
         clearTimeout(maxWaitTimerRef.current);
         maxWaitTimerRef.current = null;
       }
-      if (retryTimerRef.current) {
-        clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
+      clearRetryTimer();
       isDirtySinceRef.current = null;
       return;
     }
@@ -162,6 +343,7 @@ export function useAutoSaveAndSync() {
         clearTimeout(maxWaitTimerRef.current);
         maxWaitTimerRef.current = null;
       }
+      clearRetryTimer();
       isDirtySinceRef.current = null;
       return;
     }
@@ -170,12 +352,12 @@ export function useAutoSaveAndSync() {
       isDirtySinceRef.current = Date.now();
     }
 
-    const triggerSave = async () => {
+    const triggerSave = async (opts?: { forceFlush?: boolean }) => {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
       }
-      if (hasPendingBridgeChanges()) {
+      if (!opts?.forceFlush && hasPendingBridgeChanges()) {
         return;
       }
       if (maxWaitTimerRef.current) {
@@ -185,22 +367,18 @@ export function useAutoSaveAndSync() {
       isDirtySinceRef.current = null;
 
       const result = await saveCoordinator.save({ interactive: false });
-      if (result.status === 'ok') {
+      if (result.status === 'ok' || result.status === 'auth' || result.status === 'conflict') {
         retryAttemptRef.current = 0;
-      } else if (result.status === 'auth') {
-        // Sessão expirada: não entra em loop de retentativas em segundo plano; aguarda reconexão manual
-        if (retryTimerRef.current) {
-          clearTimeout(retryTimerRef.current);
-          retryTimerRef.current = null;
-        }
+        clearRetryTimer();
       } else if (result.status === 'error' || result.status === 'offline') {
         const attempt = retryAttemptRef.current;
         const delay = RETRY_BACKOFF_DELAYS[Math.min(attempt, RETRY_BACKOFF_DELAYS.length - 1)];
         retryAttemptRef.current = attempt + 1;
 
-        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+        clearRetryTimer();
         retryTimerRef.current = setTimeout(() => {
-          if (currentDocRef.current?.isDirty) {
+          retryTimerRef.current = null;
+          if (currentDocRef.current?.isDirty && !useAppStore.getState().cloudConflict) {
             triggerSave();
           }
         }, delay);
@@ -219,7 +397,8 @@ export function useAutoSaveAndSync() {
     // B. Max-Wait de 30s (garante salvamento mesmo se o usuário digitar sem parar)
     if (!maxWaitTimerRef.current) {
       maxWaitTimerRef.current = setTimeout(() => {
-        triggerSave();
+        maxWaitTimerRef.current = null;
+        triggerSave({ forceFlush: true });
       }, AUTOSAVE_MAX_WAIT_MS);
     }
 
@@ -296,106 +475,22 @@ export function useAutoSaveAndSync() {
       if (!autoSyncRef.current) return;
       if (Date.now() < nextPollAllowedAtRef.current) return;
 
+      const state = useAppStore.getState();
       const doc = currentDocRef.current;
       const cloudRef = getCloudRef(doc);
-      if (!doc || !cloudRef || !navigator.onLine || saveCoordinator.isSaving()) return;
+      if (!doc || !cloudRef || !navigator.onLine || saveCoordinator.isSaving() || state.cloudConflict) {
+        return;
+      }
 
-      const authNow = useAppStore.getState().cloudAuthStatus[cloudRef.provider];
-      if (authNow !== 'connected') return;
+      if (state.cloudAuthStatus[cloudRef.provider] !== 'connected') return;
 
       if (isCheckingCloudRef.current) return;
       isCheckingCloudRef.current = true;
 
-      const docIdAtStart = doc.docId;
-      const docRevAtStart = doc.revision ?? 0;
-      const adapter = getCloudProvider(cloudRef.provider);
-      const providerLabel = getCloudProviderLabel(cloudRef.provider);
-
       try {
-        const metadata = await adapter.getItemMetadata(cloudRef.itemId, { interactive: false });
+        await checkCloudDocumentFreshness();
         pollFailureCountRef.current = 0;
         nextPollAllowedAtRef.current = 0;
-
-        const cloudModified = metadata.lastModifiedDateTime;
-        const cloudETag = metadata.eTag;
-
-        if (!cloudModified) return;
-
-        // Ancoragem inicial se ainda não tiver eTag ou timestamp
-        if (!doc.cloudETag && !doc.cloudLastModified) {
-          setDocument({
-            cloudLastModified: cloudModified,
-            cloudETag: cloudETag || null,
-          });
-          return;
-        }
-
-        const isDifferent = doc.cloudETag
-          ? Boolean(cloudETag && cloudETag !== doc.cloudETag)
-          : new Date(cloudModified).getTime() > new Date(doc.cloudLastModified || 0).getTime() + 1000;
-
-        if (!isDifferent) return;
-
-        const freshContent = await adapter.downloadFile(cloudRef.itemId, { interactive: false });
-
-        // Re-verifica o estado mais atual após o download para evitar race condition caso o usuário
-        // tenha digitado ou trocado de aba enquanto o arquivo era baixado
-        const latest = useAppStore.getState().document;
-        if (!latest || latest.docId !== docIdAtStart) {
-          return;
-        }
-
-        const userEditedDuringFetch =
-          latest.isDirty ||
-          (latest.revision ?? 0) > docRevAtStart ||
-          hasPendingBridgeChanges();
-
-        if (!userEditedDuringFetch) {
-          if (latest.content && latest.content !== freshContent) {
-            await saveRecentDocument(latest, 'sync');
-          }
-
-          const nowFormatted = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          const updatedTitle = metadata.name || latest.title;
-          const nextRev = (latest.revision ?? 0) + 1;
-
-          setDocument({
-            title: updatedTitle,
-            content: freshContent,
-            cloudLastModified: cloudModified,
-            cloudETag: cloudETag || null,
-            lastSavedAt: nowFormatted,
-            isDirty: false,
-            revision: nextRev,
-            sourceRevision: nextRev,
-            draftRevision: Math.max(latest.draftRevision ?? 0, nextRev),
-          });
-
-          await saveRecentDocument(
-            {
-              ...latest,
-              title: updatedTitle,
-              content: freshContent,
-              cloudLastModified: cloudModified,
-              cloudETag: cloudETag || null,
-              lastSavedAt: nowFormatted,
-              isDirty: false,
-              revision: nextRev,
-              sourceRevision: nextRev,
-              draftRevision: Math.max(latest.draftRevision ?? 0, nextRev),
-            },
-            'sync'
-          );
-
-          setSyncStatus('saved');
-          setSyncNotification(`Documento atualizado com a versão mais recente do ${providerLabel} (${nowFormatted})`);
-        } else {
-          // Conflito real: usuário tem edições locais não salvas E a nuvem mudou
-          setCloudConflict({
-            cloudModified,
-            cloudContent: freshContent,
-          });
-        }
       } catch (err: any) {
         if (isCloudError(err) && (err.code === 'AUTH_REQUIRED' || err.code === 'CLIENT_ID_REQUIRED')) {
           setCloudAuthStatus(cloudRef.provider, 'expired');

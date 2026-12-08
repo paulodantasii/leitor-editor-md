@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { downloadMarkdownFile } from '../../services/exportService';
 import { flushPendingEditorContent } from '../../services/editorContentBridge';
 import { saveRecentDocument } from '../../services/recentDocumentsService';
+import { saveCoordinator } from '../../services/saveCoordinator';
 import { getCloudProviderLabel, getCloudRef } from '../../services/cloud/cloudRef';
 import { AlertTriangle, Cloud, HardDrive, Download } from 'lucide-react';
 import { MiddleEllipsisText } from '@/components/ui/MiddleEllipsisText';
@@ -17,6 +18,7 @@ export const CloudConflictModal: React.FC = () => {
     setDocument,
     setSyncStatus,
     setSyncNotification,
+    autoSync,
   } = useAppStore(
     useShallow((state) => ({
       cloudConflict: state.cloudConflict,
@@ -25,6 +27,7 @@ export const CloudConflictModal: React.FC = () => {
       setDocument: state.setDocument,
       setSyncStatus: state.setSyncStatus,
       setSyncNotification: state.setSyncNotification,
+      autoSync: state.preferences.autoSync !== false,
     }))
   );
 
@@ -52,7 +55,7 @@ export const CloudConflictModal: React.FC = () => {
       sourceRevision: nextRev,
       draftRevision: Math.max(freshBeforeOverwrite?.draftRevision ?? 0, nextRev),
       ...(isCloud
-        ? { cloudLastModified: cloudConflict.cloudModified, cloudETag: null }
+        ? { cloudLastModified: cloudConflict.cloudModified, cloudETag: cloudConflict.cloudETag ?? null }
         : { localLastModified: new Date(cloudConflict.cloudModified).getTime() || Date.now() }),
       lastSavedAt: nowFormatted,
       isDirty: false,
@@ -78,7 +81,20 @@ export const CloudConflictModal: React.FC = () => {
         : { localLastModified: new Date(cloudConflict.cloudModified).getTime() || Date.now() }),
       isDirty: true,
     });
+    setSyncStatus('idle');
     setCloudConflict(null);
+
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+    if (autoSync && isOnline) {
+      setSyncNotification(
+        isCloud
+          ? `Mantidas as alterações deste dispositivo. Sincronizando com o ${cloudProviderLabel}...`
+          : 'Mantidas as alterações deste navegador. Salvando no arquivo local...'
+      );
+      void saveCoordinator.save({ interactive: false });
+      return;
+    }
+
     setSyncNotification(
       isCloud
         ? `Mantidas as alterações deste dispositivo. Clique em Sincronizar para enviar para o ${cloudProviderLabel}.`

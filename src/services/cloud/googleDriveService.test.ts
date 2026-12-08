@@ -11,6 +11,7 @@ import {
   moveGoogleDriveItem,
   copyGoogleDriveFile,
   searchGoogleDriveItems,
+  buildGoogleVersionTag,
 } from './googleDriveService';
 import * as googleAuthService from './googleAuthService';
 import { isCloudError } from './cloudTypes';
@@ -47,7 +48,16 @@ describe('googleDriveService', () => {
         status: 200,
         json: async () => ({
           files: [
-            { id: 'd1', name: 'Nota.md', mimeType: 'text/markdown', size: '512', modifiedTime: '2026-12-01T11:00:00Z', version: '4' },
+            {
+              id: 'd1',
+              name: 'Nota.md',
+              mimeType: 'text/markdown',
+              size: '512',
+              modifiedTime: '2026-12-01T11:00:00Z',
+              version: '4',
+              headRevisionId: 'rev-4',
+              md5Checksum: 'hash-4',
+            },
           ],
         }),
       });
@@ -60,7 +70,7 @@ describe('googleDriveService', () => {
     expect(items[0].folder).toBeDefined();
     expect(items[1].name).toBe('Nota.md');
     expect(items[1].provider).toBe('googledrive');
-    expect(items[1].eTag).toBe('gdv:4:');
+    expect(items[1].eTag).toBe('gdmd5:hash-4');
   });
 
   it('downloadGoogleDriveFile baixa conteúdo textual', async () => {
@@ -74,6 +84,7 @@ describe('googleDriveService', () => {
     const content = await downloadGoogleDriveFile('file-1');
     expect(content).toBe('# Texto no Google Drive');
     expect(mockFetch.mock.calls[0][0]).toContain('/drive/v3/files/file-1?alt=media');
+    expect(mockFetch.mock.calls[0][1].cache).toBe('no-store');
   });
 
   it('getGoogleDriveItemMetadata lança NOT_FOUND se arquivo estiver na lixeira (trashed)', async () => {
@@ -151,10 +162,92 @@ describe('googleDriveService', () => {
       });
     vi.stubGlobal('fetch', mockFetch);
 
-    const updated = await saveGoogleDriveFile('file-1', '# Novo', 'gdv:8:old');
-    expect(updated.eTag).toBe('gdv:9:new');
+    const updated = await saveGoogleDriveFile('file-1', '# Novo', 'gdmd5:old');
+    expect(updated.eTag).toBe('gdmd5:new');
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(mockFetch.mock.calls[1][0]).toContain('/upload/drive/v3/files/file-1?uploadType=media');
+  });
+
+  it('buildGoogleVersionTag prioriza md5Checksum, usa headRevisionId como fallback e ignora version', () => {
+    expect(buildGoogleVersionTag('abc123', 'rev-9')).toBe('gdmd5:abc123');
+    expect(buildGoogleVersionTag(undefined, 'rev-9')).toBe('gdrev:rev-9');
+    expect(buildGoogleVersionTag(undefined, undefined)).toBeUndefined();
+  });
+
+  it('saveGoogleDriveFile NÃO lança 412 quando version sobe em background mas md5Checksum permanece igual', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'file-1',
+          name: 'Doc.md',
+          modifiedTime: '2026-12-01T12:00:05Z',
+          version: '11',
+          md5Checksum: 'same-hash',
+          headRevisionId: 'rev-2',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'file-1',
+          name: 'Doc.md',
+          modifiedTime: '2026-12-01T12:00:10Z',
+          version: '12',
+          md5Checksum: 'new-hash',
+          headRevisionId: 'rev-3',
+        }),
+      });
+    vi.stubGlobal('fetch', mockFetch);
+
+    // Mesmo que o cliente tenha tag legada com version 8, o md5Checksum coincide
+    const updated = await saveGoogleDriveFile('file-1', '# Segundo grifo', 'gdv:8:same-hash');
+    expect(updated.eTag).toBe('gdmd5:new-hash');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('saveGoogleDriveFile aceita migração de tag legada gdv: e lança 412 quando md5Checksum realmente muda', async () => {
+    const mockFetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: 'file-1',
+        name: 'Doc.md',
+        modifiedTime: '2026-12-01T12:00:05Z',
+        version: '9',
+        md5Checksum: 'different-hash',
+      }),
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    await expect(
+      saveGoogleDriveFile('file-1', '# Meu texto', 'gdv:8:old-hash')
+    ).rejects.toMatchObject({
+      name: 'CloudError',
+      code: 'CONFLICT',
+      status: 412,
+    });
+  });
+
+  it('getGoogleDriveItemMetadata passa cache: no-store', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: 'file-1',
+        name: 'Doc.md',
+        modifiedTime: '2026-12-01T12:00:00Z',
+        md5Checksum: 'hash-1',
+      }),
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const meta = await getGoogleDriveItemMetadata('file-1');
+    expect(meta.eTag).toBe('gdmd5:hash-1');
+    expect(mockFetch.mock.calls[0][1].cache).toBe('no-store');
   });
 
   it('createGoogleDriveFile cria arquivo multipart resolvendo colisão com sufixo (1)', async () => {

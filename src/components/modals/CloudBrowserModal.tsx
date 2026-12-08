@@ -343,17 +343,20 @@ export const CloudBrowserModal: React.FC = () => {
   const doOpenFile = async (file: CloudItem) => {
     setIsLoading(true);
     try {
-      const rawText = await adapter.downloadFile(file.id);
+      const [rawText, freshMeta] = await Promise.all([
+        adapter.downloadFile(file.id),
+        adapter.getItemMetadata(file.id).catch(() => null),
+      ]);
 
       openTab(
         {
-          title: file.name,
+          title: freshMeta?.name || file.name,
           content: rawText,
           ...withCloudRef(activeProvider, file.id),
           lastSavedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           isDirty: false,
-          cloudLastModified: file.lastModifiedDateTime,
-          cloudETag: file.eTag || null,
+          cloudLastModified: freshMeta?.lastModifiedDateTime || file.lastModifiedDateTime,
+          cloudETag: freshMeta?.eTag ?? file.eTag ?? null,
           docId: getCloudDocId(activeProvider, file.id),
         },
         null

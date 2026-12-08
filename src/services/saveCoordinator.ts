@@ -2,10 +2,11 @@ import { useAppStore } from '../store/useAppStore';
 import { getCloudProvider } from './cloud/cloudRegistry';
 import { CloudRef, getCloudProviderLabel, getCloudRef } from './cloud/cloudRef';
 import { isCloudError } from './cloud/cloudTypes';
-import { flushPendingEditorContent } from './editorContentBridge';
+import { areCloudETagsEqual } from './cloud/cloudUtils';
+import { flushPendingEditorContent, hasPendingBridgeChanges } from './editorContentBridge';
 import { downloadMarkdownFile } from './exportService';
 import { saveRecentDocument } from './recentDocumentsService';
-import { CloudItem, DocumentState, SaveResult } from '../types';
+import { CloudItem, CloudProviderId, DocumentState, SaveResult } from '../types';
 
 export interface SaveOptions {
   /**
@@ -17,6 +18,9 @@ export interface SaveOptions {
   interactive?: boolean;
 }
 
+const RECENT_TAG_TTL_MS = 15_000;
+const MAX_RECENT_TAGS_PER_ITEM = 5;
+
 class SaveCoordinator {
   private inFlightPromise: Promise<SaveResult> | null = null;
   private queuedRequest: {
@@ -24,12 +28,81 @@ class SaveCoordinator {
     resolvers: Array<(res: SaveResult) => void>;
     rejecters: Array<(err: any) => void>;
   } | null = null;
+  private syncEpoch = 0;
+  private recentLocalETags = new Map<string, Array<{ eTag: string; at: number }>>();
+  private recentSupersededETags = new Map<string, Array<{ eTag: string; at: number }>>();
 
   /**
    * Retorna true se há salvamento em andamento na rede ou no disco.
    */
   public isSaving(): boolean {
     return this.inFlightPromise !== null;
+  }
+
+  /**
+   * Retorna o contador monotônico de sincronizações na nuvem para detectar corridas com polling.
+   */
+  public getSyncEpoch(): number {
+    return this.syncEpoch;
+  }
+
+  /**
+   * Indica se um eTag foi gravado recentemente por este próprio dispositivo (janela curta de 15s).
+   */
+  public isRecentLocalETag(cloudRef: CloudRef, eTag?: string | null): boolean {
+    return this.hasRecentTag(this.recentLocalETags, cloudRef.provider, cloudRef.itemId, eTag);
+  }
+
+  /**
+   * Limpa o rastreamento em memória (usado para isolamento em testes automatizados).
+   */
+  public resetTrackingForTests(): void {
+    this.recentLocalETags.clear();
+    this.recentSupersededETags.clear();
+  }
+
+  private getTrackingKey(provider: CloudProviderId, itemId: string): string {
+    return `${provider}:${itemId}`;
+  }
+
+  private recordTag(
+    map: Map<string, Array<{ eTag: string; at: number }>>,
+    provider: CloudProviderId,
+    itemId: string,
+    eTag?: string | null
+  ): void {
+    if (!eTag) return;
+    const now = Date.now();
+    const key = this.getTrackingKey(provider, itemId);
+    const existing = (map.get(key) || []).filter(
+      (entry) => now - entry.at <= RECENT_TAG_TTL_MS && entry.eTag !== eTag
+    );
+    const next = [{ eTag, at: now }, ...existing].slice(0, MAX_RECENT_TAGS_PER_ITEM);
+    map.set(key, next);
+  }
+
+  private hasRecentTag(
+    map: Map<string, Array<{ eTag: string; at: number }>>,
+    provider: CloudProviderId,
+    itemId: string,
+    eTag?: string | null
+  ): boolean {
+    if (!eTag) return false;
+    const now = Date.now();
+    const key = this.getTrackingKey(provider, itemId);
+    const entries = map.get(key);
+    if (!entries || entries.length === 0) return false;
+
+    const fresh = entries.filter((entry) => now - entry.at <= RECENT_TAG_TTL_MS);
+    if (fresh.length !== entries.length) {
+      if (fresh.length === 0) {
+        map.delete(key);
+      } else {
+        map.set(key, fresh);
+      }
+    }
+
+    return fresh.some((entry) => areCloudETagsEqual(provider, entry.eTag, eTag));
   }
 
   /**
@@ -249,7 +322,7 @@ class SaveCoordinator {
 
         const latest = useAppStore.getState().document;
         if (latest) {
-          const isStillDirty = (latest.revision ?? 0) > revisionAtStart;
+          const isStillDirty = (latest.revision ?? 0) > revisionAtStart || hasPendingBridgeChanges();
           useAppStore.getState().setDocument({
             title: file.name,
             sourceRevision: revisionAtStart,
@@ -279,7 +352,7 @@ class SaveCoordinator {
       downloadMarkdownFile(contentToSave, doc.title || 'documento.md');
       const latest = useAppStore.getState().document;
       if (latest) {
-        const isStillDirty = (latest.revision ?? 0) > revisionAtStart;
+        const isStillDirty = (latest.revision ?? 0) > revisionAtStart || hasPendingBridgeChanges();
         useAppStore.getState().setDocument({
           sourceRevision: revisionAtStart,
           draftRevision: Math.max(latest.draftRevision ?? 0, revisionAtStart),
@@ -307,7 +380,7 @@ class SaveCoordinator {
         downloadMarkdownFile(contentToSave, doc.title || 'documento.md');
         const latest = useAppStore.getState().document;
         if (latest) {
-          const isStillDirty = (latest.revision ?? 0) > revisionAtStart;
+          const isStillDirty = (latest.revision ?? 0) > revisionAtStart || hasPendingBridgeChanges();
           useAppStore.getState().setDocument({
             sourceRevision: revisionAtStart,
             draftRevision: Math.max(latest.draftRevision ?? 0, revisionAtStart),
@@ -350,10 +423,13 @@ class SaveCoordinator {
     const providerLabel = getCloudProviderLabel(cloudRef.provider);
     const reqOpts = interactive ? undefined : { interactive: false };
 
+    this.syncEpoch += 1;
     useAppStore.getState().setSyncStatus('saving');
     try {
       const [metadata, freshContent] = await Promise.all([
-        adapter.getItemMetadata(cloudRef.itemId, reqOpts).catch(() => null),
+        Promise.resolve()
+          .then(() => adapter.getItemMetadata(cloudRef.itemId, reqOpts))
+          .catch(() => null),
         adapter.downloadFile(cloudRef.itemId, reqOpts),
       ]);
 
@@ -365,11 +441,15 @@ class SaveCoordinator {
 
       const latest = useAppStore.getState().document;
       if (latest && latest.docId === docIdAtStart) {
-        if ((latest.revision ?? 0) > revisionAtStart && freshContent !== contentToSave) {
+        if (
+          ((latest.revision ?? 0) > revisionAtStart || hasPendingBridgeChanges()) &&
+          freshContent !== contentToSave
+        ) {
           await saveRecentDocument({ ...latest }, 'conflict');
           useAppStore.getState().setCloudConflict({
             cloudModified: metadata?.lastModifiedDateTime || new Date().toISOString(),
             cloudContent: freshContent,
+            cloudETag: metadata?.eTag ?? null,
           });
           useAppStore.getState().setSyncStatus('idle');
           return {
@@ -383,7 +463,10 @@ class SaveCoordinator {
         const targetRev = hadChanges ? (latest.revision ?? 0) + 1 : (latest.revision ?? 0);
 
         const resolvedCloudModified = metadata?.lastModifiedDateTime ?? latest.cloudLastModified ?? null;
+        const resolvedCloudETag = metadata?.eTag ?? latest.cloudETag ?? null;
         const parsedCloudMs = resolvedCloudModified ? Date.parse(resolvedCloudModified) : NaN;
+
+        this.recordTag(this.recentLocalETags, cloudRef.provider, cloudRef.itemId, resolvedCloudETag);
 
         useAppStore.getState().setDocument({
           title: resolvedTitle,
@@ -394,7 +477,7 @@ class SaveCoordinator {
           isDirty: false,
           lastSavedAt: nowFormatted,
           cloudLastModified: resolvedCloudModified,
-          cloudETag: metadata?.eTag ?? latest.cloudETag ?? null,
+          cloudETag: resolvedCloudETag,
           lastModifiedAt: Number.isFinite(parsedCloudMs) ? parsedCloudMs : Date.now(),
         });
         useAppStore.getState().setSyncStatus('saved');
@@ -421,7 +504,109 @@ class SaveCoordinator {
       };
     } catch (err: any) {
       return this.handleCloudError(err, cloudRef, providerLabel, `Erro ao sincronizar com o ${providerLabel}.`);
+    } finally {
+      this.syncEpoch += 1;
     }
+  }
+
+  private async finalizeCloudPushSuccess(
+    cloudRef: CloudRef,
+    providerLabel: string,
+    docIdAtStart: string | undefined,
+    revisionAtStart: number,
+    titleToSave: string,
+    nowFormatted: string,
+    expectedETagAtStart: string | null,
+    updatedItem: CloudItem
+  ): Promise<SaveResult> {
+    const newETag = updatedItem.eTag || null;
+    if (newETag) {
+      this.recordTag(this.recentLocalETags, cloudRef.provider, cloudRef.itemId, newETag);
+    }
+    if (
+      expectedETagAtStart &&
+      (!newETag || !areCloudETagsEqual(cloudRef.provider, expectedETagAtStart, newETag))
+    ) {
+      this.recordTag(this.recentSupersededETags, cloudRef.provider, cloudRef.itemId, expectedETagAtStart);
+    }
+
+    useAppStore.getState().setCloudAuthStatus(cloudRef.provider, 'connected');
+
+    const parsedCloudMs = updatedItem.lastModifiedDateTime
+      ? Date.parse(updatedItem.lastModifiedDateTime)
+      : NaN;
+
+    // Verifica se o usuário não trocou de documento enquanto o upload/rename viajava
+    const latest = useAppStore.getState().document;
+    if (latest && latest.docId === docIdAtStart) {
+      const isStillDirty = (latest.revision ?? 0) > revisionAtStart || hasPendingBridgeChanges();
+      const resolvedTitle =
+        updatedItem.name && latest.title === titleToSave ? updatedItem.name : latest.title;
+
+      useAppStore.getState().setDocument({
+        title: resolvedTitle,
+        sourceRevision: revisionAtStart,
+        draftRevision: Math.max(latest.draftRevision ?? 0, revisionAtStart),
+        isDirty: isStillDirty,
+        lastSavedAt: nowFormatted,
+        cloudLastModified: updatedItem.lastModifiedDateTime,
+        cloudETag: newETag,
+        lastModifiedAt: Number.isFinite(parsedCloudMs) ? parsedCloudMs : Date.now(),
+      });
+      useAppStore.getState().setSyncStatus(isStillDirty ? 'idle' : 'saved');
+
+      const afterUpdate = useAppStore.getState().document;
+      if (afterUpdate) {
+        const updatedList = await saveRecentDocument({ ...afterUpdate }, 'sync');
+        useAppStore.setState({ recentDocuments: updatedList });
+      }
+    } else if (docIdAtStart) {
+      // Usuário trocou de aba durante o upload: atualiza o snapshot da aba original imutavelmente
+      const currentState = useAppStore.getState();
+      const targetTab = currentState.tabs.find(
+        (t) => t.docId === docIdAtStart || t.snapshot?.docId === docIdAtStart
+      );
+      if (targetTab) {
+        const updatedTabs = currentState.tabs.map((t) => {
+          if (t.id !== targetTab.id) return t;
+          const snap = t.snapshot;
+          const tabStillDirty = snap ? (snap.revision ?? 0) > revisionAtStart : false;
+          const updatedTitle =
+            updatedItem.name && t.title === titleToSave ? updatedItem.name : t.title;
+          const updatedSnapshot = snap
+            ? {
+                ...snap,
+                title: updatedTitle,
+                sourceRevision: revisionAtStart,
+                draftRevision: Math.max(snap.draftRevision ?? 0, revisionAtStart),
+                isDirty: tabStillDirty,
+                lastSavedAt: nowFormatted,
+                cloudLastModified: updatedItem.lastModifiedDateTime,
+                cloudETag: newETag,
+                lastModifiedAt: Number.isFinite(parsedCloudMs) ? parsedCloudMs : Date.now(),
+              }
+            : undefined;
+          return {
+            ...t,
+            title: updatedTitle,
+            isDirty: tabStillDirty,
+            snapshot: updatedSnapshot,
+          };
+        });
+        useAppStore.setState({ tabs: updatedTabs });
+        const savedSnap = updatedTabs.find((t) => t.id === targetTab.id)?.snapshot;
+        if (savedSnap) {
+          const updatedList = await saveRecentDocument({ ...savedSnap }, 'sync');
+          useAppStore.setState({ recentDocuments: updatedList });
+        }
+      }
+    }
+
+    return {
+      status: 'ok',
+      message: `Sincronizado com o ${providerLabel}!`,
+      sourceRevision: revisionAtStart,
+    };
   }
 
   private async pushToCloud(
@@ -437,25 +622,25 @@ class SaveCoordinator {
     const adapter = getCloudProvider(cloudRef.provider);
     const providerLabel = getCloudProviderLabel(cloudRef.provider);
     const reqOpts = interactive ? undefined : { interactive: false };
+    const expectedETagAtStart = doc.cloudETag ?? null;
 
+    this.syncEpoch += 1;
     useAppStore.getState().setSyncStatus('saving');
     const preSyncSnapshot = saveRecentDocument({ ...doc }, 'sync').catch(() => []);
     let savedContentItem: CloudItem | null = null;
 
-    try {
-      savedContentItem = await adapter.saveFile(cloudRef.itemId, contentToSave, doc.cloudETag, reqOpts);
+    const performPushAndOptionalRename = async (): Promise<CloudItem> => {
+      const saved = await adapter.saveFile(cloudRef.itemId, contentToSave, expectedETagAtStart, reqOpts);
+      savedContentItem = saved;
 
-      let updatedItem = savedContentItem;
-
-      // Se o título local foi alterado (ex.: renomeado pela barra de abas), sincroniza o nome na nuvem
       if (
         titleToSave &&
-        savedContentItem.name &&
-        savedContentItem.name !== titleToSave &&
+        saved.name &&
+        saved.name !== titleToSave &&
         typeof adapter.renameFile === 'function'
       ) {
         try {
-          updatedItem = await adapter.renameFile(cloudRef.itemId, titleToSave, reqOpts);
+          return await adapter.renameFile(cloudRef.itemId, titleToSave, reqOpts);
         } catch (renameErr) {
           // Preserva o novo eTag/lastModified já gravados pelo saveFile para evitar falso conflito 412
           const latestOnRenameErr = useAppStore.getState().document;
@@ -463,52 +648,31 @@ class SaveCoordinator {
             useAppStore.getState().setDocument({
               sourceRevision: revisionAtStart,
               draftRevision: Math.max(latestOnRenameErr.draftRevision ?? 0, revisionAtStart),
-              cloudLastModified: savedContentItem.lastModifiedDateTime ?? latestOnRenameErr.cloudLastModified,
-              cloudETag: savedContentItem.eTag || latestOnRenameErr.cloudETag || null,
+              cloudLastModified: saved.lastModifiedDateTime ?? latestOnRenameErr.cloudLastModified,
+              cloudETag: saved.eTag || latestOnRenameErr.cloudETag || null,
             });
           }
           throw renameErr;
         }
       }
 
+      return saved;
+    };
+
+    try {
+      const updatedItem = await performPushAndOptionalRename();
       await preSyncSnapshot;
-      useAppStore.getState().setCloudAuthStatus(cloudRef.provider, 'connected');
 
-      // Verifica se o usuário não trocou de documento enquanto o upload/rename viajava
-      const latest = useAppStore.getState().document;
-      if (latest && latest.docId === docIdAtStart) {
-        const isStillDirty = (latest.revision ?? 0) > revisionAtStart;
-        const resolvedTitle =
-          updatedItem.name && latest.title === titleToSave ? updatedItem.name : latest.title;
-
-        const parsedCloudMs = updatedItem.lastModifiedDateTime
-          ? Date.parse(updatedItem.lastModifiedDateTime)
-          : NaN;
-
-        useAppStore.getState().setDocument({
-          title: resolvedTitle,
-          sourceRevision: revisionAtStart,
-          draftRevision: Math.max(latest.draftRevision ?? 0, revisionAtStart),
-          isDirty: isStillDirty,
-          lastSavedAt: nowFormatted,
-          cloudLastModified: updatedItem.lastModifiedDateTime,
-          cloudETag: updatedItem.eTag || null,
-          lastModifiedAt: Number.isFinite(parsedCloudMs) ? parsedCloudMs : Date.now(),
-        });
-        useAppStore.getState().setSyncStatus('saved');
-
-        const afterUpdate = useAppStore.getState().document;
-        if (afterUpdate) {
-          const updatedList = await saveRecentDocument({ ...afterUpdate }, 'sync');
-          useAppStore.setState({ recentDocuments: updatedList });
-        }
-      }
-
-      return {
-        status: 'ok',
-        message: `Sincronizado com o ${providerLabel}!`,
-        sourceRevision: revisionAtStart,
-      };
+      return await this.finalizeCloudPushSuccess(
+        cloudRef,
+        providerLabel,
+        docIdAtStart,
+        revisionAtStart,
+        titleToSave,
+        nowFormatted,
+        expectedETagAtStart,
+        updatedItem
+      );
     } catch (err: any) {
       await preSyncSnapshot;
 
@@ -519,17 +683,95 @@ class SaveCoordinator {
         err?.status === 412;
 
       if (isConflict) {
-        useAppStore.getState().setSyncStatus('error');
-        await saveRecentDocument({ ...doc }, 'conflict');
+        const remoteMeta = await Promise.resolve()
+          .then(() => adapter.getItemMetadata(cloudRef.itemId, reqOpts))
+          .catch(() => null);
+
+        // Proteção contra consistência eventual do Google Drive logo após um upload do próprio cliente
+        if (
+          cloudRef.provider === 'googledrive' &&
+          remoteMeta?.eTag &&
+          this.hasRecentTag(this.recentSupersededETags, cloudRef.provider, cloudRef.itemId, remoteMeta.eTag)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          const retriedMeta = await Promise.resolve()
+            .then(() => adapter.getItemMetadata(cloudRef.itemId, reqOpts))
+            .catch(() => null);
+
+          if (
+            retriedMeta?.eTag &&
+            expectedETagAtStart &&
+            areCloudETagsEqual('googledrive', expectedETagAtStart, retriedMeta.eTag)
+          ) {
+            try {
+              const retriedItem = await performPushAndOptionalRename();
+              return await this.finalizeCloudPushSuccess(
+                cloudRef,
+                providerLabel,
+                docIdAtStart,
+                revisionAtStart,
+                titleToSave,
+                nowFormatted,
+                expectedETagAtStart,
+                retriedItem
+              );
+            } catch (retryErr: any) {
+              const retryMsg = String(retryErr?.message || '');
+              const retryIsConflict =
+                (isCloudError(retryErr) && retryErr.code === 'CONFLICT') ||
+                retryMsg.includes('412') ||
+                retryErr?.status === 412;
+              if (!retryIsConflict) {
+                return this.handleCloudError(
+                  retryErr,
+                  cloudRef,
+                  providerLabel,
+                  `Erro ao sincronizar com o ${providerLabel}.`
+                );
+              }
+            }
+          }
+        }
+
         try {
           const freshContent = await adapter.downloadFile(cloudRef.itemId, reqOpts);
+          const latestNow = useAppStore.getState().document;
+
+          // Se o conteúdo remoto já é idêntico ao local, resolve silenciosamente sem modal de conflito
+          if (latestNow && latestNow.docId === docIdAtStart && freshContent === latestNow.content) {
+            const stillDirty = (latestNow.revision ?? 0) > revisionAtStart || hasPendingBridgeChanges();
+            const resolvedETag = remoteMeta?.eTag ?? latestNow.cloudETag ?? null;
+            this.recordTag(this.recentLocalETags, cloudRef.provider, cloudRef.itemId, resolvedETag);
+
+            useAppStore.getState().setDocument({
+              sourceRevision: revisionAtStart,
+              draftRevision: Math.max(latestNow.draftRevision ?? 0, revisionAtStart),
+              isDirty: stillDirty,
+              lastSavedAt: nowFormatted,
+              cloudLastModified: remoteMeta?.lastModifiedDateTime ?? latestNow.cloudLastModified ?? null,
+              cloudETag: resolvedETag,
+            });
+            useAppStore.getState().setSyncStatus(stillDirty ? 'idle' : 'saved');
+
+            return {
+              status: 'ok',
+              message: `Sincronizado com o ${providerLabel}!`,
+              sourceRevision: revisionAtStart,
+            };
+          }
+
+          await saveRecentDocument({ ...doc }, 'conflict');
+          useAppStore.getState().setSyncStatus('idle');
           useAppStore.getState().setCloudConflict({
-            cloudModified: new Date().toISOString(),
+            cloudModified: remoteMeta?.lastModifiedDateTime || new Date().toISOString(),
             cloudContent: freshContent,
+            cloudETag: remoteMeta?.eTag ?? null,
           });
         } catch {
-          // ignore
+          await saveRecentDocument({ ...doc }, 'conflict');
+          useAppStore.getState().setSyncStatus('error');
         }
+
         return {
           status: 'conflict',
           message: `Conflito: o arquivo foi alterado no ${providerLabel} em outro dispositivo.`,
@@ -537,6 +779,8 @@ class SaveCoordinator {
       }
 
       return this.handleCloudError(err, cloudRef, providerLabel, `Erro ao sincronizar com o ${providerLabel}.`);
+    } finally {
+      this.syncEpoch += 1;
     }
   }
 
@@ -727,7 +971,7 @@ class SaveCoordinator {
 
       const latest = useAppStore.getState().document;
       if (latest && latest.docId === docIdAtStart) {
-        const isStillDirty = (latest.revision ?? 0) > revisionAtStart;
+        const isStillDirty = (latest.revision ?? 0) > revisionAtStart || hasPendingBridgeChanges();
         useAppStore.getState().setDocument({
           sourceRevision: revisionAtStart,
           draftRevision: Math.max(latest.draftRevision ?? 0, revisionAtStart),
@@ -737,7 +981,7 @@ class SaveCoordinator {
           lastModifiedAt: newLocalModified,
           fileHandle: handle,
         });
-        useAppStore.getState().setSyncStatus('saved');
+        useAppStore.getState().setSyncStatus(isStillDirty ? 'idle' : 'saved');
 
         const afterUpdate = useAppStore.getState().document;
         if (afterUpdate) {

@@ -79,7 +79,7 @@ export async function downloadOneDriveFile(
 ): Promise<string> {
   const response = await graphFetch(
     `${GRAPH_BASE_URL}/me/drive/items/${fileId}/content`,
-    { method: 'GET' },
+    { method: 'GET', cache: 'no-store' },
     { ...options, timeoutMs: options.timeoutMs ?? 45_000 }
   );
   return await response.text();
@@ -94,7 +94,7 @@ export async function getOneDriveItemMetadata(
 ): Promise<OneDriveItem> {
   const response = await graphFetch(
     `${GRAPH_BASE_URL}/me/drive/items/${fileId}?select=id,name,lastModifiedDateTime,eTag,size`,
-    { method: 'GET' },
+    { method: 'GET', cache: 'no-store' },
     options
   );
   const data: OneDriveItem = await response.json();

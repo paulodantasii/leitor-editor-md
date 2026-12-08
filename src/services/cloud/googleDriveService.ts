@@ -7,6 +7,7 @@ import {
   CloudRequestOptions,
 } from './cloudTypes';
 import {
+  areGoogleVersionTagsEquivalent,
   computeNextAvailableFileName,
   decomposeNumberedFileName,
   isSupportedCloudItem,
@@ -19,7 +20,7 @@ import { getGoogleAccessToken, markGoogleTokenExpired } from './googleAuthServic
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const GOOGLE_FOLDER_MIME = 'application/vnd.google-apps.folder';
-const FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,version,md5Checksum,parents,trashed';
+const FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,headRevisionId,md5Checksum,parents,trashed';
 const MAX_LIST_PAGES = 10;
 const LIST_PAGE_SIZE = 200;
 
@@ -30,6 +31,7 @@ interface GoogleDriveFileResource {
   size?: string | number;
   modifiedTime?: string;
   version?: string;
+  headRevisionId?: string;
   md5Checksum?: string;
   parents?: string[];
   trashed?: boolean;
@@ -39,12 +41,15 @@ export function escapeDriveQuery(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
-export function buildGoogleVersionTag(version?: string, md5Checksum?: string): string | undefined {
-  if (version) {
-    return `gdv:${version}:${md5Checksum || ''}`;
-  }
+export function buildGoogleVersionTag(
+  md5Checksum?: string,
+  headRevisionId?: string
+): string | undefined {
   if (md5Checksum) {
     return `gdmd5:${md5Checksum}`;
+  }
+  if (headRevisionId) {
+    return `gdrev:${headRevisionId}`;
   }
   return undefined;
 }
@@ -65,7 +70,7 @@ export function mapGoogleFileToCloudItem(
     folder: isFolder ? {} : undefined,
     file: !isFolder ? { mimeType: file.mimeType || 'text/markdown' } : undefined,
     lastModifiedDateTime: file.modifiedTime || new Date().toISOString(),
-    eTag: buildGoogleVersionTag(file.version, file.md5Checksum),
+    eTag: buildGoogleVersionTag(file.md5Checksum, file.headRevisionId),
     parentReference: {
       id: file.parents?.[0],
       path: parentPath,
@@ -170,14 +175,14 @@ export async function downloadGoogleDriveFile(
   const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`;
   const response = await driveFetch(
     url,
-    { method: 'GET' },
+    { method: 'GET', cache: 'no-store' },
     { ...options, timeoutMs: options.timeoutMs ?? 45_000 }
   );
   return await response.text();
 }
 
 /**
- * Obtém metadados leves (modifiedTime, version, md5Checksum, trashed) de um arquivo no Google Drive.
+ * Obtém metadados leves (modifiedTime, headRevisionId, md5Checksum, trashed) de um arquivo no Google Drive.
  */
 export async function getGoogleDriveItemMetadata(
   fileId: string,
@@ -185,7 +190,7 @@ export async function getGoogleDriveItemMetadata(
 ): Promise<CloudItem> {
   const fields = encodeURIComponent(FILE_FIELDS);
   const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=${fields}`;
-  const response = await driveFetch(url, { method: 'GET' }, options);
+  const response = await driveFetch(url, { method: 'GET', cache: 'no-store' }, options);
   const data: GoogleDriveFileResource = await response.json();
 
   if (data.trashed) {
@@ -212,7 +217,7 @@ export async function saveGoogleDriveFile(
 ): Promise<CloudItem> {
   if (expectedETag) {
     const remoteMeta = await getGoogleDriveItemMetadata(fileId, options);
-    if (remoteMeta.eTag && remoteMeta.eTag !== expectedETag) {
+    if (remoteMeta.eTag && !areGoogleVersionTagsEquivalent(expectedETag, remoteMeta.eTag)) {
       throw new CloudError(
         'CONFLICT',
         'googledrive',
@@ -758,4 +763,4 @@ export async function searchGoogleDriveItems(
   });
 }
 
-export { decomposeNumberedFileName };
+export { decomposeNumberedFileName, areGoogleVersionTagsEquivalent };

@@ -4,6 +4,7 @@ import { useAppStore } from '../store/useAppStore';
 import * as oneDriveService from './oneDriveService';
 import * as googleDriveService from './cloud/googleDriveService';
 import * as recentDocumentsService from './recentDocumentsService';
+import { markBridgeDirty, markBridgeClean } from './editorContentBridge';
 import { CloudError } from './cloud/cloudTypes';
 
 vi.mock('./oneDriveService', () => ({
@@ -33,6 +34,8 @@ vi.mock('./recentDocumentsService', () => ({
 describe('saveCoordinator (Fase 1)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    markBridgeClean();
+    saveCoordinator.resetTrackingForTests();
     const mockLocalStorage: Record<string, string> = {};
     vi.stubGlobal('localStorage', {
       getItem: vi.fn((key: string) => mockLocalStorage[key] ?? null),
@@ -573,5 +576,283 @@ describe('saveCoordinator (Fase 1)', () => {
     expect(result.status).toBe('error');
     const doc = useAppStore.getState().document!;
     expect(doc.cloudETag).toBe('gdv:2:saved');
+  });
+
+  it('preserva isDirty: true e syncStatus: idle se houver edições pendentes no bridge durante o upload', async () => {
+    let finishPut: (val: any) => void;
+    const putPromise = new Promise((resolve) => {
+      finishPut = resolve;
+    });
+
+    useAppStore.setState({
+      document: {
+        title: 'Grifos.md',
+        content: '# Grifo 1',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-bridge-1',
+        lastSavedAt: null,
+        isDirty: true,
+        revision: 1,
+        draftRevision: 0,
+        sourceRevision: 0,
+        docId: 'googledrive:gd-bridge-1',
+        cloudETag: 'gdmd5:hash-0',
+      },
+      fileHandle: null,
+      syncStatus: 'idle',
+    });
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockReturnValueOnce(putPromise as any);
+
+    const savePromise = saveCoordinator.save();
+    // Usuário faz o 2º grifo no editor enquanto o 1º ainda está sendo enviado
+    markBridgeDirty();
+
+    finishPut!({
+      id: 'gd-bridge-1',
+      name: 'Grifos.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-08T16:00:00Z',
+      eTag: 'gdmd5:hash-1',
+    });
+
+    const result = await savePromise;
+    expect(result.status).toBe('ok');
+
+    const state = useAppStore.getState();
+    expect(state.document?.isDirty).toBe(true);
+    expect(state.syncStatus).toBe('idle');
+  });
+
+  it('resolve silenciosamente 412 quando o conteúdo remoto já é idêntico ao local', async () => {
+    useAppStore.setState({
+      document: {
+        title: 'Idem.md',
+        content: '# Mesmo conteúdo',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-same-1',
+        lastSavedAt: null,
+        isDirty: true,
+        revision: 2,
+        draftRevision: 1,
+        sourceRevision: 1,
+        docId: 'googledrive:gd-same-1',
+        cloudETag: 'gdmd5:old',
+      },
+      fileHandle: null,
+      syncStatus: 'idle',
+      cloudConflict: null,
+    });
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockRejectedValueOnce(
+      new CloudError('CONFLICT', 'googledrive', '412', { status: 412 })
+    );
+    vi.mocked(googleDriveService.getGoogleDriveItemMetadata).mockResolvedValueOnce({
+      id: 'gd-same-1',
+      name: 'Idem.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-08T16:05:00Z',
+      eTag: 'gdmd5:new',
+    });
+    vi.mocked(googleDriveService.downloadGoogleDriveFile).mockResolvedValueOnce('# Mesmo conteúdo');
+
+    const result = await saveCoordinator.save();
+    expect(result.status).toBe('ok');
+    expect(useAppStore.getState().cloudConflict).toBeNull();
+    expect(useAppStore.getState().document?.cloudETag).toBe('gdmd5:new');
+    expect(useAppStore.getState().document?.isDirty).toBe(false);
+    expect(useAppStore.getState().syncStatus).toBe('saved');
+  });
+
+  it('em conflito 412 real preserva cloudETag/modifiedTime reais e mantém syncStatus idle', async () => {
+    useAppStore.setState({
+      document: {
+        title: 'ConflitoReal.md',
+        content: '# Edição local',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-real-conflict',
+        lastSavedAt: null,
+        isDirty: true,
+        revision: 2,
+        draftRevision: 1,
+        sourceRevision: 1,
+        docId: 'googledrive:gd-real-conflict',
+        cloudETag: 'gdmd5:old',
+      },
+      fileHandle: null,
+      syncStatus: 'idle',
+      cloudConflict: null,
+    });
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockRejectedValueOnce(
+      new CloudError('CONFLICT', 'googledrive', '412', { status: 412 })
+    );
+    vi.mocked(googleDriveService.getGoogleDriveItemMetadata).mockResolvedValueOnce({
+      id: 'gd-real-conflict',
+      name: 'ConflitoReal.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-08T16:10:00Z',
+      eTag: 'gdmd5:remote-v2',
+    });
+    vi.mocked(googleDriveService.downloadGoogleDriveFile).mockResolvedValueOnce('# Edição remota');
+
+    const result = await saveCoordinator.save();
+    expect(result.status).toBe('conflict');
+    expect(useAppStore.getState().syncStatus).toBe('idle');
+    expect(useAppStore.getState().cloudConflict).toEqual({
+      cloudModified: '2026-12-08T16:10:00Z',
+      cloudContent: '# Edição remota',
+      cloudETag: 'gdmd5:remote-v2',
+    });
+  });
+
+  it('atualiza o snapshot da aba original quando o usuário troca de aba durante o upload', async () => {
+    let finishPut: (val: any) => void;
+    const putPromise = new Promise((resolve) => {
+      finishPut = resolve;
+    });
+
+    const originalDoc = {
+      title: 'Aba1.md',
+      content: '# Conteúdo Aba 1',
+      oneDriveItemId: null,
+      cloudProvider: 'googledrive' as const,
+      cloudItemId: 'gd-tab-1',
+      lastSavedAt: null,
+      isDirty: true,
+      revision: 1,
+      draftRevision: 0,
+      sourceRevision: 0,
+      docId: 'googledrive:gd-tab-1',
+      cloudETag: 'gdmd5:tab1-old',
+    };
+
+    useAppStore.setState({
+      tabs: [
+        {
+          id: 'tab-1',
+          title: 'Aba1.md',
+          isDirty: true,
+          docId: 'googledrive:gd-tab-1',
+          cloudProvider: 'googledrive',
+          cloudItemId: 'gd-tab-1',
+          snapshot: originalDoc,
+        },
+        {
+          id: 'tab-2',
+          title: 'Aba2.md',
+          isDirty: false,
+          docId: 'doc-tab-2',
+          snapshot: {
+            title: 'Aba2.md',
+            content: '# Aba 2',
+            oneDriveItemId: null,
+            lastSavedAt: null,
+            isDirty: false,
+            revision: 0,
+            draftRevision: 0,
+            sourceRevision: 0,
+            docId: 'doc-tab-2',
+          },
+        },
+      ],
+      activeTabId: 'tab-1',
+      document: originalDoc,
+      fileHandle: null,
+    });
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockReturnValueOnce(putPromise as any);
+
+    const savePromise = saveCoordinator.save();
+
+    // Troca para a aba 2 enquanto o upload da aba 1 está em andamento
+    await useAppStore.getState().switchTab('tab-2');
+
+    finishPut!({
+      id: 'gd-tab-1',
+      name: 'Aba1.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-08T16:12:00Z',
+      eTag: 'gdmd5:tab1-new',
+    });
+
+    const result = await savePromise;
+    expect(result.status).toBe('ok');
+
+    const tab1 = useAppStore.getState().tabs.find((t) => t.id === 'tab-1');
+    expect(tab1?.isDirty).toBe(false);
+    expect(tab1?.snapshot?.cloudETag).toBe('gdmd5:tab1-new');
+    expect(tab1?.snapshot?.sourceRevision).toBe(1);
+  });
+
+  it('recupera de eventual consistency do Google Drive quando 412 retorna brevemente eTag recém-substituído', async () => {
+    useAppStore.setState({
+      document: {
+        title: 'Sequencia.md',
+        content: '# Grifo 1',
+        oneDriveItemId: null,
+        cloudProvider: 'googledrive',
+        cloudItemId: 'gd-ec-1',
+        lastSavedAt: null,
+        isDirty: true,
+        revision: 1,
+        draftRevision: 0,
+        sourceRevision: 0,
+        docId: 'googledrive:gd-ec-1',
+        cloudETag: 'gdmd5:v0',
+      },
+      fileHandle: null,
+      syncStatus: 'idle',
+      cloudConflict: null,
+    });
+
+    // 1º upload: v0 -> v1 (registra v0 em recentSupersededETags)
+    vi.mocked(googleDriveService.saveGoogleDriveFile).mockResolvedValueOnce({
+      id: 'gd-ec-1',
+      name: 'Sequencia.md',
+      provider: 'googledrive',
+      lastModifiedDateTime: '2026-12-08T16:15:00Z',
+      eTag: 'gdmd5:v1',
+    });
+
+    const first = await saveCoordinator.save();
+    expect(first.status).toBe('ok');
+
+    // 2º upload rápido: sofre 412 porque Drive devolveu v0 brevemente, depois converge para v1 e conclui
+    useAppStore.getState().updateDocumentContent('# Grifo 1 + Grifo 2');
+
+    vi.mocked(googleDriveService.saveGoogleDriveFile)
+      .mockRejectedValueOnce(new CloudError('CONFLICT', 'googledrive', '412', { status: 412 }))
+      .mockResolvedValueOnce({
+        id: 'gd-ec-1',
+        name: 'Sequencia.md',
+        provider: 'googledrive',
+        lastModifiedDateTime: '2026-12-08T16:15:02Z',
+        eTag: 'gdmd5:v2',
+      });
+
+    vi.mocked(googleDriveService.getGoogleDriveItemMetadata)
+      .mockResolvedValueOnce({
+        id: 'gd-ec-1',
+        name: 'Sequencia.md',
+        provider: 'googledrive',
+        lastModifiedDateTime: '2026-12-08T16:14:59Z',
+        eTag: 'gdmd5:v0',
+      })
+      .mockResolvedValueOnce({
+        id: 'gd-ec-1',
+        name: 'Sequencia.md',
+        provider: 'googledrive',
+        lastModifiedDateTime: '2026-12-08T16:15:00Z',
+        eTag: 'gdmd5:v1',
+      });
+
+    const second = await saveCoordinator.save();
+    expect(second.status).toBe('ok');
+    expect(useAppStore.getState().cloudConflict).toBeNull();
+    expect(useAppStore.getState().document?.cloudETag).toBe('gdmd5:v2');
   });
 });

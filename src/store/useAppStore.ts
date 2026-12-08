@@ -125,8 +125,8 @@ interface AppState {
   setUserProfile: (profile: UserProfile | null) => void;
   syncNotification: string | null;
   setSyncNotification: (msg: string | null) => void;
-  cloudConflict: { cloudModified: string; cloudContent: string } | null;
-  setCloudConflict: (conflict: { cloudModified: string; cloudContent: string } | null) => void;
+  cloudConflict: { cloudModified: string; cloudContent: string; cloudETag?: string | null } | null;
+  setCloudConflict: (conflict: { cloudModified: string; cloudContent: string; cloudETag?: string | null } | null) => void;
   syncCloudFileRenamed: (provider: CloudProviderId, itemId: string, updatedItem: CloudItem) => Promise<void>;
   detachDeletedCloudItems: (provider: CloudProviderId, deletedIds: string[]) => Promise<void>;
   syncOneDriveFileRenamed: (itemId: string, updatedItem: OneDriveItem) => Promise<void>;

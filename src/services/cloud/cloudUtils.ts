@@ -1,4 +1,4 @@
-import { CloudItem } from '../../types';
+import { CloudItem, CloudProviderId } from '../../types';
 
 const INVALID_CLOUD_NAME_CHARS = /[\\/:*?"<>|]/;
 const RESERVED_DOS_NAMES = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i;
@@ -123,4 +123,61 @@ export async function runBatchWithConcurrency<T, R>(
   }
 
   return { succeeded, failed };
+}
+
+/**
+ * Extrai o hash MD5 de conteúdo de uma tag de versão do Google Drive
+ * (suporta o formato atual `gdmd5:<md5>` e o legado `gdv:<version>:<md5>`).
+ */
+export function extractGoogleContentHash(tag?: string | null): string | null {
+  if (!tag) return null;
+  if (tag.startsWith('gdmd5:')) {
+    return tag.slice('gdmd5:'.length) || null;
+  }
+  if (tag.startsWith('gdv:')) {
+    const parts = tag.split(':');
+    return parts[2] || null;
+  }
+  return null;
+}
+
+/**
+ * Compara duas tags de versão do Google Drive ignorando o contador volátil `version`
+ * e garantindo migração suave de tags legadas `gdv:<version>:<md5>`.
+ */
+export function areGoogleVersionTagsEquivalent(
+  expectedTag?: string | null,
+  remoteTag?: string | null
+): boolean {
+  if (!expectedTag || !remoteTag) return true;
+  if (expectedTag === remoteTag) return true;
+
+  const expectedHash = extractGoogleContentHash(expectedTag);
+  const remoteHash = extractGoogleContentHash(remoteTag);
+  if (expectedHash && remoteHash) {
+    return expectedHash === remoteHash;
+  }
+
+  // Migração suave: tag legada sem hash (ex.: `gdv:8:`) para novo formato (`gdmd5:` / `gdrev:`)
+  if (expectedTag.startsWith('gdv:') && !expectedHash && !remoteTag.startsWith('gdv:')) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Verifica se dois eTags representam a mesma versão de conteúdo.
+ * Retorna `true` apenas quando ambos existem e são equivalentes para o provedor.
+ */
+export function areCloudETagsEqual(
+  provider: CloudProviderId,
+  localETag?: string | null,
+  remoteETag?: string | null
+): boolean {
+  if (!localETag || !remoteETag) return false;
+  if (provider === 'googledrive') {
+    return areGoogleVersionTagsEquivalent(localETag, remoteETag);
+  }
+  return localETag === remoteETag;
 }
