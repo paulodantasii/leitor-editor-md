@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SCROLL_RETURN_DISMISS_SCROLL_PX,
   SCROLL_RETURN_MIN_JUMP_PX,
+  SCROLL_SETTLE_IDLE_MS,
+  SCROLL_SETTLE_INITIAL_FALLBACK_MS,
   computeScrollReturnDirection,
+  createScrollSettleTracker,
   dismissScrollReturn,
   getScrollReturnSnapshot,
   normalizeScrollCoord,
@@ -152,6 +155,189 @@ describe('scrollReturnService', () => {
         left: 0,
         behavior: 'smooth',
       });
+    });
+  });
+
+  describe('createScrollSettleTracker', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('keeps tracking during a long smooth scroll (> 2.5s) and only dismisses after 500px manual scroll post-settle', () => {
+      let currentY = 0;
+      const onSettled = vi.fn();
+      const onDismiss = vi.fn();
+
+      const tracker = createScrollSettleTracker({
+        targetY: 12000,
+        getScrollY: () => currentY,
+        getMaxScrollY: () => 20000,
+        onSettled,
+        onDismiss,
+      });
+
+      // Simulate 50 steps of 50ms each (2.5s total) from 0 to 11800px
+      for (let step = 1; step <= 50; step++) {
+        vi.advanceTimersByTime(50);
+        currentY = step * 236; // 50 * 236 = 11800
+        tracker.handleScroll();
+        expect(tracker.isSettled()).toBe(false);
+        expect(onSettled).not.toHaveBeenCalled();
+        expect(onDismiss).not.toHaveBeenCalled();
+      }
+
+      // Reach target within tolerance
+      vi.advanceTimersByTime(50);
+      currentY = 11990;
+      tracker.handleScroll();
+
+      expect(tracker.isSettled()).toBe(true);
+      expect(onSettled).toHaveBeenCalledTimes(1);
+      expect(onSettled).toHaveBeenCalledWith(11990);
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      // Small manual scroll (< 500px) should not dismiss
+      currentY = 12400;
+      tracker.handleScroll();
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      // Manual scroll >= 500px should dismiss
+      currentY = 12500;
+      tracker.handleScroll();
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+
+      tracker.dispose();
+    });
+
+    it('settles when clamped at maxScrollY even if targetY is beyond document bottom', () => {
+      let currentY = 0;
+      const onSettled = vi.fn();
+      const onDismiss = vi.fn();
+
+      const tracker = createScrollSettleTracker({
+        targetY: 10000,
+        getScrollY: () => currentY,
+        getMaxScrollY: () => 8500,
+        onSettled,
+        onDismiss,
+      });
+
+      currentY = 8490;
+      tracker.handleScroll();
+
+      expect(tracker.isSettled()).toBe(true);
+      expect(onSettled).toHaveBeenCalledWith(8490);
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      tracker.dispose();
+    });
+
+    it('ignores premature scrollend if scroll events continue, and settles after idleMs if stopped', () => {
+      let currentY = 1000;
+      const onSettled = vi.fn();
+      const onDismiss = vi.fn();
+
+      const tracker = createScrollSettleTracker({
+        targetY: 8000,
+        getScrollY: () => currentY,
+        getMaxScrollY: () => 15000,
+        onSettled,
+        onDismiss,
+      });
+
+      // Stale scrollend while still far from targetY
+      tracker.handleScrollEnd();
+      expect(tracker.isSettled()).toBe(false);
+      expect(onSettled).not.toHaveBeenCalled();
+
+      // Another scroll event arrives before idleMs -> postpones settle
+      vi.advanceTimersByTime(SCROLL_SETTLE_IDLE_MS - 50);
+      currentY = 2500;
+      tracker.handleScroll();
+      expect(tracker.isSettled()).toBe(false);
+
+      // No more scroll events -> settles after idleMs
+      vi.advanceTimersByTime(SCROLL_SETTLE_IDLE_MS);
+      expect(tracker.isSettled()).toBe(true);
+      expect(onSettled).toHaveBeenCalledWith(2500);
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      tracker.dispose();
+    });
+
+    it('settles via initialFallbackMs when no scroll events occur', () => {
+      const onSettled = vi.fn();
+      const onDismiss = vi.fn();
+
+      const tracker = createScrollSettleTracker({
+        targetY: 5000,
+        getScrollY: () => 300,
+        getMaxScrollY: () => 10000,
+        onSettled,
+        onDismiss,
+      });
+
+      vi.advanceTimersByTime(SCROLL_SETTLE_INITIAL_FALLBACK_MS - 1);
+      expect(tracker.isSettled()).toBe(false);
+
+      vi.advanceTimersByTime(1);
+      expect(tracker.isSettled()).toBe(true);
+      expect(onSettled).toHaveBeenCalledWith(300);
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      tracker.dispose();
+    });
+
+    it('settles immediately on manual input mid-scroll and dismisses after 500px from there', () => {
+      let currentY = 2000;
+      const onSettled = vi.fn();
+      const onDismiss = vi.fn();
+
+      const tracker = createScrollSettleTracker({
+        targetY: 12000,
+        getScrollY: () => currentY,
+        getMaxScrollY: () => 20000,
+        onSettled,
+        onDismiss,
+      });
+
+      tracker.handleManualInput();
+      expect(tracker.isSettled()).toBe(true);
+      expect(onSettled).toHaveBeenCalledWith(2000);
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      currentY = 2499;
+      tracker.handleScroll();
+      expect(onDismiss).not.toHaveBeenCalled();
+
+      currentY = 2500;
+      tracker.handleScroll();
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+
+      tracker.dispose();
+    });
+
+    it('cancels pending timers cleanly on dispose', () => {
+      const onSettled = vi.fn();
+      const onDismiss = vi.fn();
+
+      const tracker = createScrollSettleTracker({
+        targetY: 5000,
+        getScrollY: () => 0,
+        getMaxScrollY: () => 10000,
+        onSettled,
+        onDismiss,
+      });
+
+      tracker.dispose();
+      vi.advanceTimersByTime(SCROLL_SETTLE_INITIAL_FALLBACK_MS + 500);
+      expect(tracker.isSettled()).toBe(false);
+      expect(onSettled).not.toHaveBeenCalled();
+      expect(onDismiss).not.toHaveBeenCalled();
     });
   });
 });

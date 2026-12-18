@@ -3,15 +3,13 @@ import { ArrowDown, ArrowUp } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import {
   SCROLL_RETURN_TIMEOUT_MS,
+  createScrollSettleTracker,
   dismissScrollReturn,
   getScrollReturnSnapshot,
-  shouldDismissByScrollDistance,
   subscribeScrollReturn,
   triggerScrollReturn,
 } from '../../services/scrollReturnService';
 
-const SCROLL_SETTLE_TOLERANCE_PX = 24;
-const SCROLL_SETTLE_FALLBACK_MS = 750;
 const HOVER_RESUME_MIN_MS = 500;
 const MANUAL_SCROLL_KEYS = new Set([
   'ArrowUp',
@@ -42,13 +40,30 @@ export const ScrollReturnButton: React.FC = () => {
   const timerStartedAtRef = useRef<number>(0);
   const remainingMsRef = useRef<number>(SCROLL_RETURN_TIMEOUT_MS);
   const isHoveredRef = useRef<boolean>(false);
+  const isSettledRef = useRef<boolean>(false);
+
+  const clearAutoDismissTimeout = () => {
+    if (timeoutIdRef.current !== null) {
+      window.clearTimeout(timeoutIdRef.current);
+      timeoutIdRef.current = null;
+    }
+  };
+
+  const startAutoDismissTimeout = (durationMs: number) => {
+    clearAutoDismissTimeout();
+    timerStartedAtRef.current = Date.now();
+    timeoutIdRef.current = window.setTimeout(() => {
+      timeoutIdRef.current = null;
+      dismissScrollReturn();
+    }, durationMs);
+  };
 
   // Descarta imediatamente ao fechar ou trocar de documento/aba
   useEffect(() => {
     dismissScrollReturn();
   }, [docId]);
 
-  // Temporizador de 10s com pausa durante hover
+  // Monitoramento de estabilização do salto suave, rolagem manual de 500px e timer de 10s
   useEffect(() => {
     if (!state || !docId) {
       return;
@@ -56,91 +71,44 @@ export const ScrollReturnButton: React.FC = () => {
 
     remainingMsRef.current = SCROLL_RETURN_TIMEOUT_MS;
     isHoveredRef.current = false;
+    isSettledRef.current = false;
+    clearAutoDismissTimeout();
 
-    const startTimeout = (durationMs: number) => {
-      if (timeoutIdRef.current !== null) {
-        window.clearTimeout(timeoutIdRef.current);
-      }
-      timerStartedAtRef.current = Date.now();
-      timeoutIdRef.current = window.setTimeout(() => {
-        timeoutIdRef.current = null;
-        dismissScrollReturn();
-      }, durationMs);
-    };
-
-    startTimeout(SCROLL_RETURN_TIMEOUT_MS);
-
-    return () => {
-      if (timeoutIdRef.current !== null) {
-        window.clearTimeout(timeoutIdRef.current);
-        timeoutIdRef.current = null;
-      }
-    };
-  }, [state?.jumpId, docId]);
-
-  // Monitoramento da rolagem manual de 500px após estabilização do salto suave
-  useEffect(() => {
-    if (!state || !docId) {
-      return;
-    }
-
-    let settled = false;
-    let anchorY: number | null = null;
-    let settleFallbackTimer: number | null = null;
-
-    const markSettled = () => {
-      if (settled) return;
-      settled = true;
-      anchorY = window.scrollY;
-      if (settleFallbackTimer !== null) {
-        window.clearTimeout(settleFallbackTimer);
-        settleFallbackTimer = null;
-      }
-    };
-
-    const handleScroll = () => {
-      if (!settled) {
-        if (Math.abs(window.scrollY - state.targetY) <= SCROLL_SETTLE_TOLERANCE_PX) {
-          markSettled();
+    const tracker = createScrollSettleTracker({
+      targetY: state.targetY,
+      getScrollY: () => window.scrollY,
+      getMaxScrollY: () =>
+        Math.max(0, document.documentElement.scrollHeight - window.innerHeight),
+      onSettled: () => {
+        isSettledRef.current = true;
+        if (!isHoveredRef.current) {
+          startAutoDismissTimeout(remainingMsRef.current);
         }
-        return;
-      }
-
-      if (anchorY !== null && shouldDismissByScrollDistance(window.scrollY, anchorY)) {
+      },
+      onDismiss: () => {
         dismissScrollReturn();
-      }
-    };
-
-    const handleScrollEnd = () => {
-      markSettled();
-    };
-
-    const handleManualInput = () => {
-      markSettled();
-    };
+      },
+    });
 
     const handleManualKey = (e: KeyboardEvent) => {
       if (MANUAL_SCROLL_KEYS.has(e.key)) {
-        markSettled();
+        tracker.handleManualInput();
       }
     };
 
-    settleFallbackTimer = window.setTimeout(markSettled, SCROLL_SETTLE_FALLBACK_MS);
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    window.addEventListener('scrollend', handleScrollEnd, { passive: true });
-    window.addEventListener('wheel', handleManualInput, { passive: true });
-    window.addEventListener('touchmove', handleManualInput, { passive: true });
+    window.addEventListener('scroll', tracker.handleScroll, { passive: true });
+    window.addEventListener('scrollend', tracker.handleScrollEnd, { passive: true });
+    window.addEventListener('wheel', tracker.handleManualInput, { passive: true });
+    window.addEventListener('touchmove', tracker.handleManualInput, { passive: true });
     window.addEventListener('keydown', handleManualKey, { passive: true });
 
     return () => {
-      if (settleFallbackTimer !== null) {
-        window.clearTimeout(settleFallbackTimer);
-      }
-      window.removeEventListener('scroll', handleScroll);
-      window.removeEventListener('scrollend', handleScrollEnd);
-      window.removeEventListener('wheel', handleManualInput);
-      window.removeEventListener('touchmove', handleManualInput);
+      tracker.dispose();
+      clearAutoDismissTimeout();
+      window.removeEventListener('scroll', tracker.handleScroll);
+      window.removeEventListener('scrollend', tracker.handleScrollEnd);
+      window.removeEventListener('wheel', tracker.handleManualInput);
+      window.removeEventListener('touchmove', tracker.handleManualInput);
       window.removeEventListener('keydown', handleManualKey);
     };
   }, [state?.jumpId, state?.targetY, docId]);
@@ -162,12 +130,9 @@ export const ScrollReturnButton: React.FC = () => {
   const handleMouseLeave = () => {
     if (!isHoveredRef.current) return;
     isHoveredRef.current = false;
+    if (!isSettledRef.current) return;
     const nextDuration = Math.max(HOVER_RESUME_MIN_MS, remainingMsRef.current);
-    timerStartedAtRef.current = Date.now();
-    timeoutIdRef.current = window.setTimeout(() => {
-      timeoutIdRef.current = null;
-      dismissScrollReturn();
-    }, nextDuration);
+    startAutoDismissTimeout(nextDuration);
   };
 
   const isUp = state.direction === 'up';
@@ -185,7 +150,7 @@ export const ScrollReturnButton: React.FC = () => {
       aria-label={label}
       title={label}
       style={{ bottom: 'calc(var(--footer-height, 24px) + 14px)' }}
-      className="fixed right-4 sm:right-6 z-30 w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center bg-slate-900/50 dark:bg-slate-800/60 hover:bg-slate-900/85 dark:hover:bg-slate-700/90 text-white/90 hover:text-white backdrop-blur-md border border-white/15 dark:border-slate-600/40 shadow-md transition-all duration-200 cursor-pointer active:scale-95 print:hidden"
+      className="fixed right-4 sm:right-6 z-30 w-9 h-9 rounded-lg flex items-center justify-center bg-white/90 hover:bg-slate-100 text-slate-400 hover:text-slate-600 dark:bg-slate-800/85 dark:hover:bg-slate-700/95 dark:text-slate-500 dark:hover:text-slate-300 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/80 shadow-sm hover:shadow-md transition-all duration-200 cursor-pointer active:scale-95 print:hidden"
     >
       {isUp ? <ArrowUp className="w-4 h-4" /> : <ArrowDown className="w-4 h-4" />}
     </button>

@@ -3,6 +3,9 @@ import { notifyReadingPaceProgrammaticJump } from './readingPaceService';
 export const SCROLL_RETURN_MIN_JUMP_PX = 120;
 export const SCROLL_RETURN_TIMEOUT_MS = 10_000;
 export const SCROLL_RETURN_DISMISS_SCROLL_PX = 500;
+export const SCROLL_SETTLE_TOLERANCE_PX = 24;
+export const SCROLL_SETTLE_IDLE_MS = 200;
+export const SCROLL_SETTLE_INITIAL_FALLBACK_MS = 400;
 
 export type ScrollReturnDirection = 'up' | 'down';
 
@@ -152,6 +155,127 @@ export function triggerScrollReturn(): boolean {
   }
 
   return true;
+}
+
+export interface ScrollSettleTrackerOptions {
+  readonly targetY: number;
+  readonly getScrollY: () => number;
+  readonly getMaxScrollY: () => number;
+  readonly onSettled: (anchorY: number) => void;
+  readonly onDismiss: () => void;
+  readonly tolerancePx?: number;
+  readonly idleMs?: number;
+  readonly initialFallbackMs?: number;
+  readonly dismissScrollPx?: number;
+}
+
+export interface ScrollSettleTracker {
+  handleScroll: () => void;
+  handleScrollEnd: () => void;
+  handleManualInput: () => void;
+  isSettled: () => boolean;
+  dispose: () => void;
+}
+
+/**
+ * Rastreia a estabilização de um salto suave de scroll (independente da duração
+ * total da animação) antes de iniciar o monitoramento de rolagem manual.
+ */
+export function createScrollSettleTracker(
+  options: ScrollSettleTrackerOptions
+): ScrollSettleTracker {
+  const tolerancePx = options.tolerancePx ?? SCROLL_SETTLE_TOLERANCE_PX;
+  const idleMs = options.idleMs ?? SCROLL_SETTLE_IDLE_MS;
+  const initialFallbackMs =
+    options.initialFallbackMs ?? SCROLL_SETTLE_INITIAL_FALLBACK_MS;
+  const dismissScrollPx =
+    options.dismissScrollPx ?? SCROLL_RETURN_DISMISS_SCROLL_PX;
+
+  let settled = false;
+  let disposed = false;
+  let anchorY: number | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearSettleTimer = () => {
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+  };
+
+  const getEffectiveTargetY = (): number => {
+    const normalizedTarget = normalizeScrollCoord(options.targetY);
+    const normalizedMax = normalizeScrollCoord(options.getMaxScrollY());
+    return Math.min(normalizedTarget, normalizedMax);
+  };
+
+  const settle = (y: number) => {
+    if (disposed || settled) return;
+    settled = true;
+    anchorY = y;
+    clearSettleTimer();
+    options.onSettled(y);
+  };
+
+  const scheduleSettle = (delayMs: number) => {
+    if (disposed || settled) return;
+    clearSettleTimer();
+    settleTimer = setTimeout(() => {
+      settleTimer = null;
+      settle(normalizeScrollCoord(options.getScrollY()));
+    }, delayMs);
+  };
+
+  scheduleSettle(initialFallbackMs);
+
+  return {
+    handleScroll: () => {
+      if (disposed) return;
+
+      const currentY = normalizeScrollCoord(options.getScrollY());
+      if (!settled) {
+        const effectiveTargetY = getEffectiveTargetY();
+        if (Math.abs(currentY - effectiveTargetY) <= tolerancePx) {
+          settle(currentY);
+          return;
+        }
+        scheduleSettle(idleMs);
+        return;
+      }
+
+      if (
+        anchorY !== null &&
+        shouldDismissByScrollDistance(currentY, anchorY, dismissScrollPx)
+      ) {
+        options.onDismiss();
+      }
+    },
+
+    handleScrollEnd: () => {
+      if (disposed || settled) return;
+
+      const currentY = normalizeScrollCoord(options.getScrollY());
+      const effectiveTargetY = getEffectiveTargetY();
+      if (Math.abs(currentY - effectiveTargetY) <= tolerancePx) {
+        settle(currentY);
+        return;
+      }
+
+      scheduleSettle(idleMs);
+    },
+
+    handleManualInput: () => {
+      if (disposed || settled) return;
+      settle(normalizeScrollCoord(options.getScrollY()));
+    },
+
+    isSettled: () => settled,
+
+    dispose: () => {
+      disposed = true;
+      clearSettleTimer();
+    },
+  };
 }
 
 /**
