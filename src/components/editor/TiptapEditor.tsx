@@ -88,6 +88,7 @@ import {
   isSafeLinkHref,
   findHeadingIndexByAnchor,
 } from '../../services/headingAnchorService';
+import { recordScrollJump } from '../../services/scrollReturnService';
 import { extractSectionMarkdownByHeadingIndex } from '../../services/sectionCopyService';
 import { stripNonMarkdownMarksFromSlice } from '../../services/readingCopyService';
 import {
@@ -154,6 +155,11 @@ function scrollToMarkIdInSourceTextarea(
       0,
       rect.top + window.scrollY + textarea.scrollHeight * ratio - window.innerHeight * 0.3
     );
+    recordScrollJump({
+      originY: window.scrollY,
+      targetY: estimatedY,
+      docId: useAppStore.getState().document?.docId ?? null,
+    });
     window.scrollTo({ top: estimatedY, left: 0, behavior: 'smooth' });
   }
 }
@@ -1289,6 +1295,7 @@ export const TiptapEditor: React.FC = () => {
       scrollToLatestHighlightInContainer(containerRef.current, editorRef.current, {
         behavior: 'smooth',
         pulse: true,
+        docId: useAppStore.getState().document?.docId ?? null,
       });
     });
 
@@ -1320,6 +1327,7 @@ export const TiptapEditor: React.FC = () => {
       scrollToHighlightByIdInContainer(containerRef.current, targetId, {
         behavior: 'smooth',
         pulse: true,
+        docId: currentDocId ?? null,
       });
     });
 
@@ -1398,6 +1406,11 @@ export const TiptapEditor: React.FC = () => {
           0,
           Math.round(rect.top + window.scrollY + localY - stickyOffset - 12)
         );
+        recordScrollJump({
+          originY: window.scrollY,
+          targetY,
+          docId: useAppStore.getState().document?.docId ?? null,
+        });
         window.scrollTo({ top: targetY, left: 0, behavior: 'smooth' });
         updateTocState(mdHeadings, headingIndex);
         return;
@@ -1423,6 +1436,11 @@ export const TiptapEditor: React.FC = () => {
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
       const targetScrollY = Math.max(0, Math.min(Math.round(rawTargetY), maxScrollY));
 
+      recordScrollJump({
+        originY: window.scrollY,
+        targetY: targetScrollY,
+        docId: useAppStore.getState().document?.docId ?? null,
+      });
       window.scrollTo({
         top: targetScrollY,
         left: 0,

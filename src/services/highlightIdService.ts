@@ -13,6 +13,7 @@
 import { TextSelection } from '@tiptap/pm/state';
 import { HighlightColor } from '../types';
 import { notifyReadingPaceProgrammaticJump } from './readingPaceService';
+import { recordScrollJump } from './scrollReturnService';
 
 export const SEQUENTIAL_ID_MIN_LENGTH = 5;
 const SEQUENTIAL_ID_REGEX = /^[0-9a-z]{5,}$/;
@@ -656,6 +657,8 @@ export function scrollToHighlightByIdInContainer(
     pulse?: boolean;
     skipScroll?: boolean;
     fallbackToLastMark?: boolean;
+    recordReturn?: boolean;
+    docId?: string | null;
   }
 ): number | null {
   if (typeof window === 'undefined' || !container) {
@@ -694,6 +697,13 @@ export function scrollToHighlightByIdInContainer(
   const targetScrollY = Math.max(0, Math.min(Math.round(rawTargetY), maxScrollableY));
 
   if (!options?.skipScroll) {
+    if (options?.recordReturn !== false) {
+      recordScrollJump({
+        originY: window.scrollY,
+        targetY: targetScrollY,
+        docId: options?.docId ?? null,
+      });
+    }
     window.scrollTo({
       top: targetScrollY,
       left: 0,
@@ -715,7 +725,13 @@ export function scrollToHighlightByIdInContainer(
 export function scrollToLatestHighlightInContainer(
   container: HTMLElement | null,
   editor: any,
-  options?: { behavior?: ScrollBehavior; pulse?: boolean; skipScroll?: boolean }
+  options?: {
+    behavior?: ScrollBehavior;
+    pulse?: boolean;
+    skipScroll?: boolean;
+    recordReturn?: boolean;
+    docId?: string | null;
+  }
 ): number | null {
   if (typeof window === 'undefined' || !container || !editor || editor.isDestroyed) {
     return null;

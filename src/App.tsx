@@ -10,6 +10,7 @@ import { SyncNotificationToast } from './components/layout/SyncNotificationToast
 import { useAppStore } from './store/useAppStore';
 
 import { ReadingStatusBar } from './components/layout/ReadingStatusBar';
+import { ScrollReturnButton } from './components/layout/ScrollReturnButton';
 import { useAutoSaveAndSync } from './hooks/useAutoSaveAndSync';
 import { getCloudProvider } from './services/cloud/cloudRegistry';
 import { getCloudRef } from './services/cloud/cloudRef';
@@ -170,6 +171,7 @@ export const App: React.FC = () => {
       </main>
 
       <ReadingStatusBar />
+      <ScrollReturnButton />
       <CloudBrowserModal />
       <SettingsModal />
       <RecentDocumentsModal />

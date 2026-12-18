@@ -15,6 +15,7 @@ import {
 import { setSearchHighlightState } from '../components/editor/SearchHighlightExtension';
 import { getStickyTopOffsetPx } from '../services/tocService';
 import { measureTextareaOffsetTopPx } from '../services/sourceScrollSyncService';
+import { recordScrollJump } from '../services/scrollReturnService';
 
 export interface UseDocumentSearchParams {
   readonly editor: Editor | null;
@@ -172,6 +173,11 @@ export function useDocumentSearch({
               comfortTop -
               Math.round((viewportHeight - comfortTop) * 0.18)
           );
+          recordScrollJump({
+            originY: window.scrollY,
+            targetY: targetScrollY,
+            docId: docId ?? null,
+          });
           window.scrollTo({ top: targetScrollY, left: 0, behavior: 'smooth' });
         }
         return;
@@ -189,13 +195,18 @@ export function useDocumentSearch({
               comfortTop -
               Math.round((viewportHeight - comfortTop) * 0.18)
           );
+          recordScrollJump({
+            originY: window.scrollY,
+            targetY: targetScrollY,
+            docId: docId ?? null,
+          });
           window.scrollTo({ top: targetScrollY, left: 0, behavior: 'smooth' });
         }
       } catch {
         // Posição pode ficar temporariamente fora do layout em transição
       }
     },
-    [editor, rawTextareaRef]
+    [editor, rawTextareaRef, docId]
   );
 
   const runComputeMatches = useCallback(
