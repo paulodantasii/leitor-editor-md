@@ -20,6 +20,11 @@ import Link from '@tiptap/extension-link';
 import { useAppStore } from '../../store/useAppStore';
 import { CustomHighlight } from './CustomHighlight';
 import { CopyableCodeBlock } from './CopyableCodeBlock';
+import {
+  HeadingFoldExtension,
+  expandFoldedHeadingsForPos,
+  resetHeadingFolds,
+} from './HeadingFoldExtension';
 import { FloatingHighlightPopover } from './FloatingHighlightPopover';
 import { EditorToolbar } from './EditorToolbar';
 import { SearchHighlightExtension } from './SearchHighlightExtension';
@@ -576,6 +581,7 @@ export const TiptapEditor: React.FC = () => {
       Color,
       CustomHighlight,
       SearchHighlightExtension,
+      HeadingFoldExtension,
       Markdown.configure({ html: true, transformPastedText: true, transformCopiedText: true, breaks: true }),
     ],
     shouldRerenderOnTransaction: false,
@@ -797,33 +803,51 @@ export const TiptapEditor: React.FC = () => {
 
       if (headingEls.length === 0) return 0;
 
-      // Busca binária O(log H): lê getBoundingClientRect().top apenas dos nós pivô
+      // Filtra títulos ocultos dentro de seções retraídas mantendo o índice original no TOC
+      const visibleHeadings: Array<{ el: HTMLElement; originalIndex: number }> = [];
+      for (let i = 0; i < headingEls.length; i++) {
+        const el = headingEls[i];
+        if (!el.classList.contains('heading-fold-hidden')) {
+          visibleHeadings.push({ el, originalIndex: i });
+        }
+      }
+
+      if (visibleHeadings.length === 0) return 0;
+
+      // Busca binária O(log H): lê getBoundingClientRect().top apenas dos nós pivô visíveis
       let low = 0;
-      let high = headingEls.length - 1;
-      let activeIdx = -1;
+      let high = visibleHeadings.length - 1;
+      let activeVisibleIdx = -1;
       let refreshed = false;
 
       while (low <= high) {
         const mid = (low + high) >>> 1;
-        if (!headingEls[mid].isConnected && !refreshed) {
+        if (!visibleHeadings[mid].el.isConnected && !refreshed) {
           refreshed = true;
           headingEls = queryValidHeadingEls();
           if (headingEls.length === 0) return 0;
+          visibleHeadings.length = 0;
+          for (let i = 0; i < headingEls.length; i++) {
+            if (!headingEls[i].classList.contains('heading-fold-hidden')) {
+              visibleHeadings.push({ el: headingEls[i], originalIndex: i });
+            }
+          }
+          if (visibleHeadings.length === 0) return 0;
           low = 0;
-          high = headingEls.length - 1;
-          activeIdx = -1;
+          high = visibleHeadings.length - 1;
+          activeVisibleIdx = -1;
           continue;
         }
-        const top = headingEls[mid].getBoundingClientRect().top;
+        const top = visibleHeadings[mid].el.getBoundingClientRect().top;
         if (top <= thresholdY) {
-          activeIdx = mid;
+          activeVisibleIdx = mid;
           low = mid + 1;
         } else {
           high = mid - 1;
         }
       }
 
-      return activeIdx === -1 ? 0 : activeIdx;
+      return activeVisibleIdx === -1 ? visibleHeadings[0].originalIndex : visibleHeadings[activeVisibleIdx].originalIndex;
     },
     []
   );
@@ -979,6 +1003,7 @@ export const TiptapEditor: React.FC = () => {
 
     clearPendingContentTimers();
     markBridgeClean();
+    resetHeadingFolds(editor);
 
     currentLoadedDocIdRef.current = docId;
     isRawDirtyRef.current = false;
@@ -1035,6 +1060,7 @@ export const TiptapEditor: React.FC = () => {
       const currentEditor = editorRef.current;
       if (currentEditor && !currentEditor.isDestroyed) {
         warmUpCancelRef.current?.();
+        resetHeadingFolds(currentEditor);
         currentEditor.commands.setContent(parsed.bodyMarkdown, false);
         warmUpCancelRef.current = warmUpIncrementalMarkdownCache(currentEditor);
         updateHighlightCount(currentEditor);
@@ -1278,6 +1304,30 @@ export const TiptapEditor: React.FC = () => {
   // Deve ficar APÓS o efeito de setContent acima (ordem de efeitos do React).
   useTabScrollRestoration(editor, containerRef);
 
+  // Expande seções retraídas se um grifo alvo estiver oculto antes de rolar até ele
+  const expandSectionIfMarkHidden = useCallback(
+    (currentEditor: Editor | null, targetId?: string | null): boolean => {
+      const container = containerRef.current;
+      if (!container || !currentEditor || currentEditor.isDestroyed) return false;
+      const marks = Array.from(container.querySelectorAll('mark')) as HTMLElement[];
+      if (marks.length === 0) return false;
+
+      const cleanId = typeof targetId === 'string' ? targetId.trim() : '';
+      const targetMark =
+        (cleanId ? marks.find((m) => m.getAttribute('data-id') === cleanId) : undefined) ??
+        marks[marks.length - 1];
+      if (!targetMark || !targetMark.closest('.heading-fold-hidden')) return false;
+
+      try {
+        const pmPos = currentEditor.view.posAtDOM(targetMark, 0);
+        return expandFoldedHeadingsForPos(currentEditor, pmPos);
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
   // Registra o comando de rolar até o grifo mais recente (acionado pelo Header ou tecla J)
   useEffect(() => {
     const unregister = registerScrollToLatestHighlightHandler(() => {
@@ -1292,15 +1342,24 @@ export const TiptapEditor: React.FC = () => {
         return;
       }
 
-      scrollToLatestHighlightInContainer(containerRef.current, editorRef.current, {
-        behavior: 'smooth',
-        pulse: true,
-        docId: useAppStore.getState().document?.docId ?? null,
-      });
+      const currentEditor = editorRef.current;
+      const runScroll = () => {
+        scrollToLatestHighlightInContainer(containerRef.current, currentEditor, {
+          behavior: 'smooth',
+          pulse: true,
+          docId: useAppStore.getState().document?.docId ?? null,
+        });
+      };
+
+      if (expandSectionIfMarkHidden(currentEditor)) {
+        requestAnimationFrame(runScroll);
+      } else {
+        runScroll();
+      }
     });
 
     return unregister;
-  }, []);
+  }, [expandSectionIfMarkHidden]);
 
   // Registra o comando de rolar até o comentário mais recente (acionado pelo Header ou tecla K)
   useEffect(() => {
@@ -1324,15 +1383,23 @@ export const TiptapEditor: React.FC = () => {
       const targetId = findLatestCommentedHighlightId(currentEditor.state.doc, commentsMap);
       if (!targetId) return;
 
-      scrollToHighlightByIdInContainer(containerRef.current, targetId, {
-        behavior: 'smooth',
-        pulse: true,
-        docId: currentDocId ?? null,
-      });
+      const runScroll = () => {
+        scrollToHighlightByIdInContainer(containerRef.current, targetId, {
+          behavior: 'smooth',
+          pulse: true,
+          docId: currentDocId ?? null,
+        });
+      };
+
+      if (expandSectionIfMarkHidden(currentEditor, targetId)) {
+        requestAnimationFrame(runScroll);
+      } else {
+        runScroll();
+      }
     });
 
     return unregister;
-  }, []);
+  }, [expandSectionIfMarkHidden]);
 
   // Sincroniza o título ativo no sumário e breadcrumb em tempo real durante a rolagem da página (Scroll-Spy)
   useEffect(() => {
@@ -1420,35 +1487,49 @@ export const TiptapEditor: React.FC = () => {
       const container = containerRef.current;
       if (!container) return;
 
-      const domHeadings = Array.from(
-        container.querySelectorAll(
-          '.ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4, .ProseMirror h5, .ProseMirror h6'
-        )
-      ).filter((el) => (el.textContent || '').trim().length > 0) as HTMLElement[];
+      const targetHeading = getTocSnapshot().headings[headingIndex];
+      const expandedAny =
+        typeof targetHeading?.pmPos === 'number'
+          ? expandFoldedHeadingsForPos(editorRef.current, targetHeading.pmPos)
+          : false;
 
-      const targetEl = domHeadings[headingIndex];
-      if (!targetEl) return;
+      const scrollToTargetHeading = () => {
+        const domHeadings = Array.from(
+          container.querySelectorAll(
+            '.ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4, .ProseMirror h5, .ProseMirror h6'
+          )
+        ).filter((el) => (el.textContent || '').trim().length > 0) as HTMLElement[];
 
-      navigationLockRef.current = headingIndex;
+        const targetEl = domHeadings[headingIndex];
+        if (!targetEl) return;
 
-      const rect = targetEl.getBoundingClientRect();
-      const rawTargetY = rect.top + window.scrollY - stickyOffset - 8;
-      const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-      const targetScrollY = Math.max(0, Math.min(Math.round(rawTargetY), maxScrollY));
+        navigationLockRef.current = headingIndex;
 
-      recordScrollJump({
-        originY: window.scrollY,
-        targetY: targetScrollY,
-        docId: useAppStore.getState().document?.docId ?? null,
-      });
-      window.scrollTo({
-        top: targetScrollY,
-        left: 0,
-        behavior: 'smooth',
-      });
+        const rect = targetEl.getBoundingClientRect();
+        const rawTargetY = rect.top + window.scrollY - stickyOffset - 8;
+        const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        const targetScrollY = Math.max(0, Math.min(Math.round(rawTargetY), maxScrollY));
 
-      setTocActiveIndex(headingIndex);
-      pulseHeadingElement(targetEl);
+        recordScrollJump({
+          originY: window.scrollY,
+          targetY: targetScrollY,
+          docId: useAppStore.getState().document?.docId ?? null,
+        });
+        window.scrollTo({
+          top: targetScrollY,
+          left: 0,
+          behavior: 'smooth',
+        });
+
+        setTocActiveIndex(headingIndex);
+        pulseHeadingElement(targetEl);
+      };
+
+      if (expandedAny) {
+        requestAnimationFrame(scrollToTargetHeading);
+      } else {
+        scrollToTargetHeading();
+      }
     });
 
     return unregister;
@@ -1543,8 +1624,13 @@ export const TiptapEditor: React.FC = () => {
 
       const target = e.target as HTMLElement;
 
-      // Ignora toques/cliques no próprio popover ou botão de copiar código; só ignora <mark> quando não há seleção de texto (clique simples)
-      if (target?.closest('[data-highlight-popover]') || target?.closest('[data-code-copy-btn]')) {
+      // Ignora toques/cliques no próprio popover ou nos botões de código/retração de título; só ignora <mark> quando não há seleção de texto (clique simples)
+      if (
+        target?.closest('[data-highlight-popover]') ||
+        target?.closest('[data-code-copy-btn]') ||
+        target?.closest('[data-code-expand-btn]') ||
+        target?.closest('[data-heading-fold-btn]')
+      ) {
         return;
       }
 

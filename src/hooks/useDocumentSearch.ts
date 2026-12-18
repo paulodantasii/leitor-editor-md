@@ -13,6 +13,7 @@ import {
   replaceAllInRawText,
 } from '../services/searchReplaceService';
 import { setSearchHighlightState } from '../components/editor/SearchHighlightExtension';
+import { expandFoldedHeadingsForPos } from '../components/editor/HeadingFoldExtension';
 import { getStickyTopOffsetPx } from '../services/tocService';
 import { measureTextareaOffsetTopPx } from '../services/sourceScrollSyncService';
 import { recordScrollJump } from '../services/scrollReturnService';
@@ -185,25 +186,51 @@ export function useDocumentSearch({
 
       if (!editor || editor.isDestroyed) return;
 
+      const expandedHeading = expandFoldedHeadingsForPos(editor, match.from);
+      let expandedCode = false;
       try {
-        const coords = editor.view.coordsAtPos(match.from);
-        if (coords.top < comfortTop || coords.bottom > comfortBottom) {
-          const targetScrollY = Math.max(
-            0,
-            window.scrollY +
-              coords.top -
-              comfortTop -
-              Math.round((viewportHeight - comfortTop) * 0.18)
+        const domAt = editor.view.domAtPos(match.from);
+        const domEl =
+          domAt.node instanceof HTMLElement ? domAt.node : domAt.node?.parentElement;
+        const collapsedCodeBody = domEl?.closest('[data-code-collapsed="true"]') as HTMLElement | null;
+        if (collapsedCodeBody) {
+          collapsedCodeBody.dispatchEvent(
+            new CustomEvent('editor:expand-code-block', { bubbles: false })
           );
-          recordScrollJump({
-            originY: window.scrollY,
-            targetY: targetScrollY,
-            docId: docId ?? null,
-          });
-          window.scrollTo({ top: targetScrollY, left: 0, behavior: 'smooth' });
+          expandedCode = true;
         }
       } catch {
-        // Posição pode ficar temporariamente fora do layout em transição
+        // Posição pode estar fora da árvore DOM antes da re-renderização
+      }
+
+      const performVisualScroll = () => {
+        if (!editor || editor.isDestroyed) return;
+        try {
+          const coords = editor.view.coordsAtPos(match.from);
+          if (coords.top < comfortTop || coords.bottom > comfortBottom) {
+            const targetScrollY = Math.max(
+              0,
+              window.scrollY +
+                coords.top -
+                comfortTop -
+                Math.round((viewportHeight - comfortTop) * 0.18)
+            );
+            recordScrollJump({
+              originY: window.scrollY,
+              targetY: targetScrollY,
+              docId: docId ?? null,
+            });
+            window.scrollTo({ top: targetScrollY, left: 0, behavior: 'smooth' });
+          }
+        } catch {
+          // Posição pode ficar temporariamente fora do layout em transição
+        }
+      };
+
+      if (expandedHeading || expandedCode) {
+        requestAnimationFrame(performVisualScroll);
+      } else {
+        performVisualScroll();
       }
     },
     [editor, rawTextareaRef, docId]

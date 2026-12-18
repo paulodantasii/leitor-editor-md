@@ -635,6 +635,125 @@ html.scroll-restoring body {
   font-size: inherit;
 }
 
+/* ==========================================================================
+   Heading Section Folding (+ / -) & Code Block 5-Line Collapse (Screen Only)
+   ========================================================================== */
+@media screen {
+  .ProseMirror .heading-fold-hidden {
+    display: none !important;
+  }
+
+  .ProseMirror .code-block-wrapper pre.code-block-pre-collapsed {
+    max-height: calc(5 * 1.65em + 2.3em);
+    overflow-y: hidden;
+  }
+}
+
+.ProseMirror .heading-foldable {
+  position: relative;
+}
+
+.ProseMirror .heading-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background-color: rgba(248, 250, 252, 0.9);
+  color: #64748b;
+  cursor: pointer;
+  vertical-align: middle;
+  margin-right: 0.45rem;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.dark .ProseMirror .heading-fold-btn {
+  border-color: rgba(148, 163, 184, 0.3);
+  background-color: rgba(30, 41, 59, 0.85);
+  color: #94a3b8;
+}
+
+.ProseMirror .heading-fold-btn:hover,
+.ProseMirror .heading-fold-btn:focus-visible {
+  color: #2563eb;
+  border-color: rgba(37, 99, 235, 0.55);
+  background-color: rgba(239, 246, 255, 0.95);
+  outline: none;
+}
+
+.dark .ProseMirror .heading-fold-btn:hover,
+.dark .ProseMirror .heading-fold-btn:focus-visible {
+  color: #60a5fa;
+  border-color: rgba(96, 165, 250, 0.55);
+  background-color: rgba(30, 58, 138, 0.35);
+}
+
+.ProseMirror .heading-fold-btn-collapsed {
+  opacity: 1 !important;
+  color: #2563eb;
+  border-color: rgba(37, 99, 235, 0.5);
+  background-color: rgba(239, 246, 255, 0.95);
+}
+
+.dark .ProseMirror .heading-fold-btn-collapsed {
+  color: #60a5fa;
+  border-color: rgba(96, 165, 250, 0.45);
+  background-color: rgba(30, 58, 138, 0.35);
+}
+
+@media (min-width: 640px) {
+  .ProseMirror .heading-fold-btn {
+    position: absolute;
+    left: -1.65rem;
+    top: 50%;
+    transform: translateY(-50%);
+    margin-right: 0;
+    opacity: 0.45;
+  }
+
+  .ProseMirror .heading-foldable:hover .heading-fold-btn,
+  .ProseMirror .heading-fold-btn:focus-visible {
+    opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .ProseMirror .heading-fold-btn {
+    opacity: 0.85;
+  }
+}
+
+.ProseMirror .heading-folded::after {
+  content: "•••";
+  display: inline-block;
+  margin-left: 0.45rem;
+  font-size: 0.65em;
+  line-height: 1;
+  vertical-align: middle;
+  letter-spacing: 0.08em;
+  color: #3b82f6;
+  opacity: 0.8;
+  pointer-events: none;
+  user-select: none;
+}
+
+.dark .ProseMirror .heading-folded::after {
+  color: #60a5fa;
+}
+
+.code-block-fade {
+  background: linear-gradient(to bottom, rgba(248, 250, 252, 0) 0%, rgba(248, 250, 252, 0.96) 100%);
+}
+
+.dark .code-block-fade {
+  background: linear-gradient(to bottom, rgba(15, 23, 42, 0) 0%, rgba(15, 23, 42, 0.96) 100%);
+}
+
 /* iPad / iOS Selection Ergonomics */
 .highlight-mode-active {
   user-select: text !important;
@@ -720,6 +839,10 @@ html.scroll-restoring body {
   .print\:hidden,
   [data-highlight-popover],
   [data-find-replace-bar],
+  .heading-fold-btn,
+  .heading-folded::after,
+  .code-block-fade,
+  [data-code-expand-btn],
   .tippy-box,
   .bubble-menu,
   button,

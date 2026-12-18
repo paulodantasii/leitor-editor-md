@@ -1,11 +1,28 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { NodeViewWrapper, NodeViewContent, type NodeViewProps } from '@tiptap/react';
-import { Copy, Check, FileText, Code2 } from 'lucide-react';
+import { Copy, Check, FileText, Code2, ChevronDown, ChevronUp } from 'lucide-react';
 import { copyTextToClipboard } from '../../services/highlightCommentsService';
 
-export const CodeBlockView: React.FC<NodeViewProps> = ({ node }) => {
+export const CODE_BLOCK_PREVIEW_LINES = 5;
+
+function countLines(text: string): number {
+  if (!text) return 1;
+  const normalized = text.endsWith('\n') ? text.slice(0, -1) : text;
+  if (!normalized) return 1;
+  return normalized.split('\n').length;
+}
+
+export const CodeBlockView: React.FC<NodeViewProps> = ({ node, editor, getPos }) => {
+  const rawText = node.textContent || '';
+  const lineCount = useMemo(() => countLines(rawText), [rawText]);
+
   const [copied, setCopied] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [isCollapsible, setIsCollapsible] = useState(() => lineCount > CODE_BLOCK_PREVIEW_LINES);
+
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const bodyContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -15,16 +32,83 @@ export const CodeBlockView: React.FC<NodeViewProps> = ({ node }) => {
     };
   }, []);
 
+  // Mede altura real do <pre> para detectar também blocos com poucas quebras de linha mas linhas longas quebradas (wrap)
+  useLayoutEffect(() => {
+    const preEl = preRef.current;
+    if (!preEl) return;
+
+    const measure = () => {
+      const cs = window.getComputedStyle(preEl);
+      const fontSize = Number.parseFloat(cs.fontSize) || 15;
+      const lineHeight = Number.parseFloat(cs.lineHeight) || fontSize * 1.65;
+      const paddingTop = Number.parseFloat(cs.paddingTop) || 0;
+      const paddingBottom = Number.parseFloat(cs.paddingBottom) || 0;
+      const collapsedMaxHeight =
+        lineHeight * CODE_BLOCK_PREVIEW_LINES + paddingTop + paddingBottom;
+
+      const exceedsPreview =
+        lineCount > CODE_BLOCK_PREVIEW_LINES || preEl.scrollHeight > collapsedMaxHeight + 6;
+
+      setIsCollapsible(exceedsPreview);
+    };
+
+    measure();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(preEl);
+      return () => observer.disconnect();
+    }
+    return undefined;
+  }, [lineCount, rawText]);
+
+  // Escuta evento customizado disparado pela busca (Ctrl+F) para expandir este bloco automaticamente
+  useEffect(() => {
+    const el = bodyContainerRef.current;
+    if (!el) return;
+
+    const handleExpandRequest = () => {
+      setIsExpanded(true);
+    };
+
+    el.addEventListener('editor:expand-code-block', handleExpandRequest);
+    return () => el.removeEventListener('editor:expand-code-block', handleExpandRequest);
+  }, []);
+
+  // Em Modo Edição, expande automaticamente se o cursor entrar neste bloco retraído
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+
+    const handleSelectionUpdate = () => {
+      if (!editor.isEditable || isExpanded || !isCollapsible) return;
+      const pos = typeof getPos === 'function' ? getPos() : undefined;
+      if (typeof pos !== 'number') return;
+
+      const { from, to } = editor.state.selection;
+      const nodeEnd = pos + node.nodeSize;
+      if (from >= pos && to <= nodeEnd) {
+        setIsExpanded(true);
+      }
+    };
+
+    editor.on('selectionUpdate', handleSelectionUpdate);
+    return () => {
+      editor.off('selectionUpdate', handleSelectionUpdate);
+    };
+  }, [editor, getPos, isExpanded, isCollapsible, node.nodeSize]);
+
   const language =
     typeof node.attrs?.language === 'string' && node.attrs.language.trim().length > 0
       ? node.attrs.language.trim()
       : null;
 
+  const isCollapsed = isCollapsible && !isExpanded;
+
   const handleCopy = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
 
-    const ok = await copyTextToClipboard(node.textContent || '');
+    const ok = await copyTextToClipboard(rawText);
     if (!ok) return;
 
     setCopied(true);
@@ -35,6 +119,12 @@ export const CodeBlockView: React.FC<NodeViewProps> = ({ node }) => {
       setCopied(false);
       resetTimerRef.current = null;
     }, 2000);
+  };
+
+  const handleToggleExpand = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsExpanded((prev) => !prev);
   };
 
   return (
@@ -84,9 +174,57 @@ export const CodeBlockView: React.FC<NodeViewProps> = ({ node }) => {
         </button>
       </div>
 
-      <pre className="!my-0 !rounded-none !border-0 !bg-transparent">
-        <NodeViewContent as="code" />
-      </pre>
+      <div
+        ref={bodyContainerRef}
+        data-code-collapsed={isCollapsed ? 'true' : 'false'}
+        className="relative"
+      >
+        <pre
+          ref={preRef}
+          className={`!my-0 !rounded-none !border-0 !bg-transparent ${
+            isCollapsed ? 'code-block-pre-collapsed' : ''
+          }`}
+        >
+          <NodeViewContent as="code" />
+        </pre>
+
+        {isCollapsed && (
+          <div
+            contentEditable={false}
+            aria-hidden="true"
+            className="code-block-fade pointer-events-none absolute inset-x-0 bottom-0 h-12 print:hidden"
+          />
+        )}
+      </div>
+
+      {isCollapsible && (
+        <button
+          type="button"
+          contentEditable={false}
+          data-code-expand-btn="true"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={handleToggleExpand}
+          aria-expanded={isExpanded}
+          aria-label={isExpanded ? 'Recolher código' : 'Expandir código'}
+          className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 bg-slate-100/75 hover:bg-slate-200/70 dark:bg-slate-800/70 dark:hover:bg-slate-800 border-t border-slate-200/80 dark:border-slate-700/60 transition-colors select-none cursor-pointer print:hidden"
+        >
+          {isExpanded ? (
+            <>
+              <ChevronUp className="w-3.5 h-3.5" />
+              <span>Recolher código</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="w-3.5 h-3.5" />
+              <span>
+                {lineCount > CODE_BLOCK_PREVIEW_LINES
+                  ? `Expandir código (${lineCount} linhas)`
+                  : 'Expandir código'}
+              </span>
+            </>
+          )}
+        </button>
+      )}
     </NodeViewWrapper>
   );
 };
