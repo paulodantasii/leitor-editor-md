@@ -11,6 +11,7 @@ import {
   createReplaceAllTransaction,
   replaceSingleInRawText,
   replaceAllInRawText,
+  unescapeReplacement,
 } from '../services/searchReplaceService';
 import { setSearchHighlightState } from '../components/editor/SearchHighlightExtension';
 import { expandFoldedHeadingsForPos } from '../components/editor/HeadingFoldExtension';
@@ -422,13 +423,16 @@ export function useDocumentSearch({
     }
 
     const targetMatch = currentMatches[idx];
-    const minNextOffset = targetMatch.from + replacement.length;
+    const effectiveReplacement = optionsRef.current.useRegex
+      ? unescapeReplacement(replacement)
+      : replacement;
+    const minNextOffset = targetMatch.from + effectiveReplacement.length;
 
     if (isSourceModeRef.current) {
       const { nextText, nextCursorOffset } = replaceSingleInRawText(
         rawContentRef.current,
         targetMatch,
-        replacement
+        effectiveReplacement
       );
       pendingMinOffsetRef.current = minNextOffset;
       pendingScrollAfterRecomputeRef.current = true;
@@ -439,7 +443,7 @@ export function useDocumentSearch({
     }
 
     if (!editor || editor.isDestroyed) return;
-    const tr = createReplaceTransaction(editor.state, targetMatch, replacement);
+    const tr = createReplaceTransaction(editor.state, targetMatch, effectiveReplacement);
     if (!tr) return;
 
     suppressNextEditorRecomputeRef.current = true;
@@ -450,7 +454,7 @@ export function useDocumentSearch({
     }
 
     onScheduleDebouncedContent();
-    if (replacement.length === 0) {
+    if (effectiveReplacement.length === 0) {
       onUpdateVisualHighlightCount(editor);
     }
 
@@ -472,11 +476,15 @@ export function useDocumentSearch({
     const currentMatches = matchesRef.current;
     if (currentMatches.length === 0) return;
 
+    const effectiveReplacement = optionsRef.current.useRegex
+      ? unescapeReplacement(replacement)
+      : replacement;
+
     if (isSourceModeRef.current) {
       const { nextText, replacedCount } = replaceAllInRawText(
         rawContentRef.current,
         currentMatches,
-        replacement
+        effectiveReplacement
       );
       if (replacedCount === 0) return;
       pendingMinOffsetRef.current = 0;
@@ -490,7 +498,7 @@ export function useDocumentSearch({
 
     if (!editor || editor.isDestroyed) return;
     const count = currentMatches.length;
-    const tr = createReplaceAllTransaction(editor.state, currentMatches, replacement);
+    const tr = createReplaceAllTransaction(editor.state, currentMatches, effectiveReplacement);
     if (!tr) return;
 
     suppressNextEditorRecomputeRef.current = true;
@@ -501,7 +509,7 @@ export function useDocumentSearch({
     }
 
     onScheduleDebouncedContent();
-    if (replacement.length === 0) {
+    if (effectiveReplacement.length === 0) {
       onUpdateVisualHighlightCount(editor);
     }
 

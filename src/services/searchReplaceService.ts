@@ -1,5 +1,5 @@
 import { EditorState, TextSelection, Transaction } from '@tiptap/pm/state';
-import { Mark, Node as PmNode } from '@tiptap/pm/model';
+import { Fragment, Mark, Node as PmNode, Schema } from '@tiptap/pm/model';
 
 export interface SearchOptions {
   readonly caseSensitive: boolean;
@@ -250,8 +250,64 @@ function resolvePreservedMarks(doc: PmNode, from: number, to: number): readonly 
 }
 
 /**
+ * Interpreta sequências de escape suportadas no campo de substituição
+ * em passada única (`\n`, `\r`, `\t` e `\\`).
+ * Qualquer outra sequência (ex.: `\[`, `\]`) permanece literal.
+ */
+export function unescapeReplacement(raw: string): string {
+  if (!raw || !raw.includes('\\')) {
+    return raw;
+  }
+
+  return raw.replace(/\\([\\nrt])/g, (_match, code: string) => {
+    switch (code) {
+      case 'n':
+        return '\n';
+      case 'r':
+        return '\r';
+      case 't':
+        return '\t';
+      case '\\':
+        return '\\';
+      default:
+        return `\\${code}`;
+    }
+  });
+}
+
+function buildReplacementFragment(
+  schema: Schema,
+  replacement: string,
+  marks: readonly Mark[]
+): Fragment {
+  if (!replacement.includes('\n') && !replacement.includes('\r')) {
+    return Fragment.from(schema.text(replacement, marks));
+  }
+
+  const normalized = replacement.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const hardBreakType = schema.nodes.hardBreak;
+  if (!hardBreakType) {
+    return Fragment.from(schema.text(normalized, marks));
+  }
+
+  const parts = normalized.split('\n');
+  const nodes: PmNode[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) {
+      nodes.push(hardBreakType.create());
+    }
+    if (parts[i].length > 0) {
+      nodes.push(schema.text(parts[i], marks));
+    }
+  }
+
+  return Fragment.fromArray(nodes);
+}
+
+/**
  * Cria uma transação ProseMirror que substitui um único intervalo encontrado,
  * preservando os marks inline existentes (negrito, itálico, grifos customHighlight com data-id, etc.).
+ * Quando o texto contém quebras de linha (`\n`), converte em nós `hardBreak`.
  */
 export function createReplaceTransaction(
   state: EditorState,
@@ -265,14 +321,17 @@ export function createReplaceTransaction(
 
   const tr = state.tr;
   const marks = resolvePreservedMarks(state.doc, match.from, match.to);
+  let insertedSize = 0;
 
   if (replacement.length === 0) {
     tr.delete(match.from, match.to);
   } else {
-    tr.replaceWith(match.from, match.to, state.schema.text(replacement, marks));
+    const fragment = buildReplacementFragment(state.schema, replacement, marks);
+    insertedSize = fragment.size;
+    tr.replaceWith(match.from, match.to, fragment);
   }
 
-  const nextCursor = Math.min(tr.doc.content.size, Math.max(0, match.from + replacement.length));
+  const nextCursor = Math.min(tr.doc.content.size, Math.max(0, match.from + insertedSize));
   tr.setSelection(TextSelection.create(tr.doc, nextCursor));
   return tr;
 }
@@ -280,6 +339,7 @@ export function createReplaceTransaction(
 /**
  * Cria uma única transação ProseMirror substituindo todas as ocorrências (de trás para frente),
  * permitindo desfazer todo o lote com um único Ctrl+Z e preservando os marks de cada ocorrência.
+ * Quando o texto contém quebras de linha (`\n`), converte em nós `hardBreak`.
  */
 export function createReplaceAllTransaction(
   state: EditorState,
@@ -306,7 +366,8 @@ export function createReplaceAllTransaction(
     if (replacement.length === 0) {
       tr.delete(m.from, m.to);
     } else {
-      tr.replaceWith(m.from, m.to, state.schema.text(replacement, marks));
+      const fragment = buildReplacementFragment(state.schema, replacement, marks);
+      tr.replaceWith(m.from, m.to, fragment);
     }
   }
 

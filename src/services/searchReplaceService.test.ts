@@ -9,6 +9,7 @@ import {
   createReplaceAllTransaction,
   replaceSingleInRawText,
   replaceAllInRawText,
+  unescapeReplacement,
 } from './searchReplaceService';
 
 const testSchema = new Schema({
@@ -230,6 +231,87 @@ describe('searchReplaceService', () => {
 
       expect(res.replacedCount).toBe(3);
       expect(res.nextText).toBe('OMEGA beta OMEGA gamma OMEGA');
+    });
+  });
+
+  describe('unescapeReplacement & substituição multilinha', () => {
+    it('interpreta \\n, \\r, \\t e \\\\ em passada única sem corromper outros escapes', () => {
+      expect(unescapeReplacement('> ...\\n\\n\\[Pendente\\] **Jurisprudência:**')).toBe(
+        '> ...\n\n\\[Pendente\\] **Jurisprudência:**'
+      );
+      expect(unescapeReplacement('col1\\tcol2\\r\\nlinha2')).toBe('col1\tcol2\r\nlinha2');
+      expect(unescapeReplacement('literal \\\\n e \\\\t')).toBe('literal \\n e \\t');
+      expect(unescapeReplacement('sem barra')).toBe('sem barra');
+      expect(unescapeReplacement('')).toBe('');
+    });
+
+    it('reproduz substituição de jurisprudência no Markdown bruto preservando \\[ e \\]', () => {
+      const raw = 'Texto\n\\[Pendente\\] **Jurisprudência:** `Tema A`\nFim';
+      const { matches } = findMatchesInRawText(
+        raw,
+        '\\\\\\[Pendente\\\\\\] \\*\\*Jurisprudência:\\*\\*',
+        { ...DEFAULT_SEARCH_OPTIONS, useRegex: true }
+      );
+      expect(matches).toHaveLength(1);
+
+      const effective = unescapeReplacement('> ...\\n\\n\\[Pendente\\] **Jurisprudência:**');
+      const res = replaceAllInRawText(raw, matches, effective);
+      expect(res.replacedCount).toBe(1);
+      expect(res.nextText).toBe(
+        'Texto\n> ...\n\n\\[Pendente\\] **Jurisprudência:** `Tema A`\nFim'
+      );
+    });
+
+    it('converte \\n em nós hardBreak no Modo Visual preservando marks', () => {
+      const hlMark = testSchema.marks.customHighlight.create({ color: 'yellow', id: 'hl-9' });
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [
+          testSchema.text('antes ', []),
+          testSchema.text('ALVO', [hlMark]),
+          testSchema.text(' depois', []),
+        ]),
+      ]);
+
+      const state = EditorState.create({ doc });
+      const { matches } = findMatchesInProseMirrorDoc(state.doc, 'ALVO', DEFAULT_SEARCH_OPTIONS);
+      expect(matches).toHaveLength(1);
+
+      const effective = unescapeReplacement('L1\\nL2');
+      const tr = createReplaceTransaction(state, matches[0], effective);
+      expect(tr).not.toBeNull();
+
+      const nextState = state.apply(tr!);
+      const p = nextState.doc.firstChild!;
+      expect(p.childCount).toBe(5);
+      expect(p.child(0).text).toBe('antes ');
+      expect(p.child(1).text).toBe('L1');
+      expect(p.child(1).marks[0].type.name).toBe('customHighlight');
+      expect(p.child(2).type.name).toBe('hardBreak');
+      expect(p.child(3).text).toBe('L2');
+      expect(p.child(3).marks[0].type.name).toBe('customHighlight');
+      expect(p.child(4).text).toBe(' depois');
+    });
+
+    it('converte \\n\\n consecutivos em dois nós hardBreak no Modo Visual', () => {
+      const doc = testSchema.node('doc', null, [
+        testSchema.node('paragraph', null, [testSchema.text('X')]),
+      ]);
+
+      const state = EditorState.create({ doc });
+      const { matches } = findMatchesInProseMirrorDoc(state.doc, 'X', DEFAULT_SEARCH_OPTIONS);
+      const trAll = createReplaceAllTransaction(
+        state,
+        matches,
+        unescapeReplacement('> ...\\n\\nFIM')
+      );
+      expect(trAll).not.toBeNull();
+
+      const nextState = state.apply(trAll!);
+      const p = nextState.doc.firstChild!;
+      expect(p.child(0).text).toBe('> ...');
+      expect(p.child(1).type.name).toBe('hardBreak');
+      expect(p.child(2).type.name).toBe('hardBreak');
+      expect(p.child(3).text).toBe('FIM');
     });
   });
 });

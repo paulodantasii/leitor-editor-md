@@ -253,7 +253,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
               {renderFilterButton(
                 'useRegex',
                 'Usar expressão regular',
-                'Expressão Regular (.*)',
+                'Expressão Regular (.*) — aceita \\n e \\t ao substituir',
                 <Regex className="w-3.5 h-3.5" />
               )}
             </div>
@@ -320,7 +320,11 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
                 value={replacement}
                 onChange={(e) => onReplacementChange(e.target.value)}
                 onKeyDown={handleReplaceKeyDown}
-                placeholder="Substituir por..."
+                placeholder={
+                  options.useRegex
+                    ? 'Substituir por... (use \\n p/ quebra)'
+                    : 'Substituir por...'
+                }
                 aria-label="Texto de substituição"
                 spellCheck={false}
                 className="flex-1 min-w-0 bg-transparent text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none"
