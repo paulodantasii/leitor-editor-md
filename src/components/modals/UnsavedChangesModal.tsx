@@ -95,7 +95,7 @@ export const UnsavedChangesModal: React.FC<UnsavedChangesModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-6 space-y-5 animate-in zoom-in-95 duration-200">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-[min(94vw,1280px)] p-6 space-y-5 animate-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -109,7 +109,7 @@ export const UnsavedChangesModal: React.FC<UnsavedChangesModalProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 <MiddleEllipsisText
                   text={documentTitle || 'Documento sem título'}
-                  className="max-w-[260px]"
+                  className="max-w-full"
                 />
               </p>
             </div>

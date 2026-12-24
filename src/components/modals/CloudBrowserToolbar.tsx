@@ -124,7 +124,7 @@ export const CloudBrowserToolbar: React.FC<CloudBrowserToolbarProps> = ({
                   {idx === 0 ? (
                     <Home className="w-3.5 h-3.5" />
                   ) : (
-                    <MiddleEllipsisText text={folder.name} className="max-w-[120px]" />
+                    <MiddleEllipsisText text={folder.name} className="max-w-[220px]" expandOnHover={false} />
                   )}
                 </button>
               </React.Fragment>

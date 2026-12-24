@@ -222,7 +222,7 @@ export const RecentDocumentsModal: React.FC = () => {
       onClick={() => closeAllModals()}
     >
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-2xl w-full flex flex-col max-h-[85vh] overflow-hidden animate-in zoom-in-95 duration-200"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-[min(94vw,1280px)] w-full flex flex-col max-h-[85vh] overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -247,9 +247,9 @@ export const RecentDocumentsModal: React.FC = () => {
 
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 truncate">
+                <h2 className="text-base font-bold text-slate-800 dark:text-slate-100 min-w-0">
                   {selectedDoc ? (
-                    <MiddleEllipsisText text={selectedDoc.title} className="max-w-[340px]" />
+                    <MiddleEllipsisText text={selectedDoc.title} className="max-w-full" />
                   ) : (
                     'Histórico de Versões e Backups'
                   )}
@@ -435,7 +435,7 @@ export const RecentDocumentsModal: React.FC = () => {
                       : 'bg-white dark:bg-slate-800/60 border-slate-100 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0 pr-3">
+                  <div className="flex items-center gap-3 min-w-0 flex-1 pr-3">
                     <div
                       className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                         isGoogleDrive
@@ -458,11 +458,11 @@ export const RecentDocumentsModal: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
                         <MiddleEllipsisText
                           text={item.title}
-                          className="text-xs font-bold text-slate-800 dark:text-slate-100 max-w-[300px]"
+                          className="text-xs font-bold text-slate-800 dark:text-slate-100 max-w-full"
                         />
                         {isGoogleDrive ? (
                           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 shrink-0">

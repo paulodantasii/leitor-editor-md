@@ -675,7 +675,7 @@ export const CloudBrowserModal: React.FC = () => {
       onClick={() => closeAllModals()}
     >
       <div
-        className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-2xl p-4 sm:p-5 space-y-3 animate-in fade-in zoom-in-95 max-h-[90vh] flex flex-col"
+        className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-[min(94vw,1280px)] p-4 sm:p-5 space-y-3 animate-in fade-in zoom-in-95 max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabeçalho com Seletor de Provedor */}
@@ -898,7 +898,7 @@ export const CloudBrowserModal: React.FC = () => {
             <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
               <label htmlFor="cloud-filename-input">Nome do arquivo:</label>
               {isNameCollision ? (
-                <span className="text-[11px] text-amber-600 dark:text-amber-400 font-normal truncate max-w-[320px]">
+                <span className="text-[11px] text-amber-600 dark:text-amber-400 font-normal truncate max-w-full">
                   Arquivo existente nesta pasta. Será salvo como: <b>{previewResolvedName}</b>
                 </span>
               ) : (

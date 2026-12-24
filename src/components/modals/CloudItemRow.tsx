@@ -81,7 +81,7 @@ export const CloudItemRow: React.FC<CloudItemRowProps> = ({
   if (isConfirmingDelete) {
     return (
       <div className="flex items-center justify-between py-1 px-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs">
-        <span className="text-red-700 dark:text-red-300 font-medium truncate max-w-[280px] sm:max-w-[360px]">
+        <span className="text-red-700 dark:text-red-300 font-medium truncate min-w-0 flex-1 mr-2">
           Mover &quot;{item.name}&quot; para a lixeira?
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -198,7 +198,7 @@ export const CloudItemRow: React.FC<CloudItemRowProps> = ({
         )}
 
         <div className="min-w-0 flex items-center gap-1.5 flex-1">
-          <span className="font-medium text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400 truncate">
+          <span className="font-medium text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400 min-w-0 max-w-full block">
             <MiddleEllipsisText text={item.name} className="w-full" />
           </span>
 
@@ -211,7 +211,7 @@ export const CloudItemRow: React.FC<CloudItemRowProps> = ({
           {cleanParentPath && (
             <span
               title={`Local: ${cleanParentPath}`}
-              className="hidden sm:inline-block shrink-0 text-[10px] text-slate-400 dark:text-slate-500 font-mono truncate max-w-[120px]"
+              className="hidden sm:inline-block shrink-0 text-[10px] text-slate-400 dark:text-slate-500 font-mono truncate max-w-[240px]"
             >
               {cleanParentPath}
             </span>

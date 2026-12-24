@@ -114,7 +114,7 @@ export const CloudConflictModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-5 animate-in zoom-in-95 duration-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-[min(94vw,1280px)] w-full p-6 space-y-5 animate-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -128,7 +128,7 @@ export const CloudConflictModal: React.FC = () => {
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 <MiddleEllipsisText
                   text={currentDoc?.title || 'Documento'}
-                  className="max-w-[260px]"
+                  className="max-w-full"
                 />
               </p>
             </div>

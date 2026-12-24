@@ -64,23 +64,23 @@ export const SaveDestinationModal: React.FC<SaveDestinationModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-6 space-y-5 animate-in zoom-in-95 duration-200"
+        className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-[min(94vw,1280px)] p-6 space-y-5 animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-sky-100 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400">
               <Save className="w-5 h-5" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
                 Onde deseja salvar este documento?
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 <MiddleEllipsisText
                   text={documentTitle || 'Documento sem título'}
-                  className="max-w-[260px]"
+                  className="max-w-full"
                 />
               </p>
             </div>
