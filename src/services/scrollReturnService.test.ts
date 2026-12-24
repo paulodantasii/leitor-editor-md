@@ -156,6 +156,25 @@ describe('scrollReturnService', () => {
         behavior: 'smooth',
       });
     });
+
+    it('scrolls instantly back to originY on very long jumps to protect WebKit memory', () => {
+      const scrollToMock = vi.fn();
+      vi.stubGlobal('window', {
+        scrollY: 40000,
+        innerHeight: 744,
+        scrollTo: scrollToMock,
+      });
+
+      recordScrollJump({ originY: 420, targetY: 40000, docId: 'doc-cf' });
+      const didTrigger = triggerScrollReturn();
+
+      expect(didTrigger).toBe(true);
+      expect(scrollToMock).toHaveBeenCalledWith({
+        top: 420,
+        left: 0,
+        behavior: 'instant',
+      });
+    });
   });
 
   describe('createScrollSettleTracker', () => {

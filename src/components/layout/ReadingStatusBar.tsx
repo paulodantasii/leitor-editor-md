@@ -18,6 +18,7 @@ import {
   TocStateSnapshot,
   getActiveHeadingThresholdY,
   getTocSnapshot,
+  resolveHeadingViewportRect,
   subscribeTocState,
 } from '../../services/tocService';
 import {
@@ -97,7 +98,8 @@ function readEditorSelectionMetrics(): TextMetrics {
 
 function measureActiveSectionProgress(
   map: DocumentReadingMap,
-  activeHeadingIndex: number
+  activeHeadingIndex: number,
+  domHeadings: ReadonlyArray<HTMLElement>
 ): ActiveSectionProgressInput | null {
   if (typeof document === 'undefined') return null;
 
@@ -109,24 +111,28 @@ function measureActiveSectionProgress(
   const proseMirrorEl = document.querySelector('.ProseMirror') as HTMLElement | null;
   if (!proseMirrorEl) return null;
 
-  const domHeadings = Array.from(
-    proseMirrorEl.querySelectorAll('h1, h2, h3, h4, h5, h6')
-  ).filter((el) => (el.textContent || '').trim().length > 0) as HTMLElement[];
+  const resolvedStartRect = resolveHeadingViewportRect(activeHeadingIndex);
+  let startTop: number | null = resolvedStartRect ? resolvedStartRect.top + window.scrollY : null;
 
-  if (domHeadings.length === 0 || activeHeadingIndex >= domHeadings.length) {
-    return null;
+  if (startTop === null) {
+    if (domHeadings.length === 0 || activeHeadingIndex >= domHeadings.length) {
+      return null;
+    }
+    startTop = domHeadings[activeHeadingIndex].getBoundingClientRect().top + window.scrollY;
   }
-
-  const startEl = domHeadings[activeHeadingIndex];
-  const startTop = startEl.getBoundingClientRect().top + window.scrollY;
 
   let endTop = proseMirrorEl.getBoundingClientRect().bottom + window.scrollY;
   const targetSectionEndWord = activeSection.endWordOffset;
   const nextSectionIdx = map.sections.findIndex(
     (s, idx) => idx > activeHeadingIndex && s.startWordOffset >= targetSectionEndWord
   );
-  if (nextSectionIdx !== -1 && nextSectionIdx < domHeadings.length) {
-    endTop = domHeadings[nextSectionIdx].getBoundingClientRect().top + window.scrollY;
+  if (nextSectionIdx !== -1) {
+    const resolvedEndRect = resolveHeadingViewportRect(nextSectionIdx);
+    if (resolvedEndRect) {
+      endTop = resolvedEndRect.top + window.scrollY;
+    } else if (nextSectionIdx < domHeadings.length) {
+      endTop = domHeadings[nextSectionIdx].getBoundingClientRect().top + window.scrollY;
+    }
   }
 
   const spanPx = Math.max(1, endTop - startTop);
@@ -193,9 +199,47 @@ export const ReadingStatusBar: React.FC = () => {
   const lastCountedSourceRevRef = useRef<number>(0);
   const docMapRef = useRef<DocumentReadingMap>(EMPTY_DOC_MAP);
   const tocRef = useRef<TocStateSnapshot>(toc);
+  const cachedHeadingElsRef = useRef<HTMLElement[]>([]);
 
   docMapRef.current = docMap;
   tocRef.current = toc;
+
+  // Invalida o cache de elementos DOM de títulos quando o documento ou a estrutura do sumário muda
+  useEffect(() => {
+    cachedHeadingElsRef.current = [];
+  }, [docId, toc.headings]);
+
+  const getCachedProseMirrorHeadings = useCallback((): ReadonlyArray<HTMLElement> => {
+    if (typeof document === 'undefined') return [];
+    const expectedCount = tocRef.current.headings.length;
+    const cached = cachedHeadingElsRef.current;
+
+    if (
+      cached.length > 0 &&
+      cached.length === expectedCount &&
+      cached[0].isConnected &&
+      cached[cached.length - 1].isConnected
+    ) {
+      return cached;
+    }
+
+    const proseMirrorEl = document.querySelector('.ProseMirror') as HTMLElement | null;
+    if (!proseMirrorEl) {
+      cachedHeadingElsRef.current = [];
+      return [];
+    }
+
+    const domHeadings = proseMirrorEl.querySelectorAll('h1, h2, h3, h4, h5, h6');
+    const validEls: HTMLElement[] = [];
+    for (let i = 0; i < domHeadings.length; i++) {
+      const el = domHeadings[i] as HTMLElement;
+      if ((el.textContent || '').trim().length > 0) {
+        validEls.push(el);
+      }
+    }
+    cachedHeadingElsRef.current = validEls;
+    return validEls;
+  }, []);
 
   const {
     adaptiveWpm,
@@ -369,7 +413,11 @@ export const ReadingStatusBar: React.FC = () => {
   // Rastreia progresso de rolagem, progresso dentro da seção atual e alimenta o motor adaptativo
   useEffect(() => {
     if (!docId) return;
+    const SCROLL_THROTTLE_MS = 120;
     let scrollRafId: number | null = null;
+    let throttleTimerId: ReturnType<typeof setTimeout> | null = null;
+    let lastRunAt = 0;
+    let pendingNotifyPace = false;
 
     const updateScrollAndPace = (notifyPace: boolean) => {
       const totalHeight = document.documentElement.scrollHeight - window.innerHeight;
@@ -378,12 +426,25 @@ export const ReadingStatusBar: React.FC = () => {
       const progress = Math.round(ratio * 100);
       const currentMap = docMapRef.current;
       const currentActiveIdx = tocRef.current.activeIndex;
-      const sectionProgress = measureActiveSectionProgress(currentMap, currentActiveIdx);
+      const headingEls = getCachedProseMirrorHeadings();
+      const sectionProgress = measureActiveSectionProgress(currentMap, currentActiveIdx, headingEls);
 
-      setScrollState({
-        progress,
-        ratio,
-        sectionProgress,
+      setScrollState((prev) => {
+        if (
+          prev.progress === progress &&
+          Math.abs(prev.ratio - ratio) < 0.002 &&
+          prev.sectionProgress?.sectionStartWord === sectionProgress?.sectionStartWord &&
+          prev.sectionProgress?.sectionEndWord === sectionProgress?.sectionEndWord &&
+          Math.abs((prev.sectionProgress?.sectionRatio ?? -1) - (sectionProgress?.sectionRatio ?? -1)) <
+            0.005
+        ) {
+          return prev;
+        }
+        return {
+          progress,
+          ratio,
+          sectionProgress,
+        };
       });
 
       if (notifyPace && currentMap.wordCount > 0) {
@@ -400,12 +461,32 @@ export const ReadingStatusBar: React.FC = () => {
       }
     };
 
-    const scheduleScroll = (notifyPace: boolean) => {
-      if (scrollRafId !== null) return;
+    const runThrottled = () => {
+      throttleTimerId = null;
+      lastRunAt = Date.now();
+      const notifyPace = pendingNotifyPace;
+      pendingNotifyPace = false;
+      if (scrollRafId !== null) {
+        cancelAnimationFrame(scrollRafId);
+      }
       scrollRafId = requestAnimationFrame(() => {
         scrollRafId = null;
         updateScrollAndPace(notifyPace);
       });
+    };
+
+    const scheduleScroll = (notifyPace: boolean) => {
+      if (notifyPace) {
+        pendingNotifyPace = true;
+      }
+      const elapsed = Date.now() - lastRunAt;
+      if (elapsed >= SCROLL_THROTTLE_MS && throttleTimerId === null) {
+        runThrottled();
+        return;
+      }
+      if (throttleTimerId === null) {
+        throttleTimerId = setTimeout(runThrottled, Math.max(0, SCROLL_THROTTLE_MS - elapsed));
+      }
     };
 
     const handleScroll = () => scheduleScroll(true);
@@ -413,6 +494,7 @@ export const ReadingStatusBar: React.FC = () => {
 
     window.addEventListener('scroll', handleScroll, { passive: true });
     updateScrollAndPace(false);
+    lastRunAt = Date.now();
     const initialRafId = requestAnimationFrame(() => updateScrollAndPace(false));
 
     const resizeObserver = new ResizeObserver(handleResize);
@@ -426,10 +508,13 @@ export const ReadingStatusBar: React.FC = () => {
       if (scrollRafId !== null) {
         cancelAnimationFrame(scrollRafId);
       }
+      if (throttleTimerId !== null) {
+        clearTimeout(throttleTimerId);
+      }
       window.removeEventListener('scroll', handleScroll);
       resizeObserver.disconnect();
     };
-  }, [docId, docMap.wordCount]);
+  }, [docId, docMap.wordCount, getCachedProseMirrorHeadings]);
 
   const estimates = useMemo(
     () =>

@@ -1,4 +1,5 @@
 import { notifyReadingPaceProgrammaticJump } from './readingPaceService';
+import { scrollWindowSafely } from './scrollNavigationService';
 
 export const SCROLL_RETURN_MIN_JUMP_PX = 120;
 export const SCROLL_RETURN_TIMEOUT_MS = 10_000;
@@ -24,10 +25,12 @@ export interface RecordScrollJumpInput {
 }
 
 type ScrollReturnListener = () => void;
+type ProgrammaticReturnScrollHandler = (originY: number) => boolean;
 
 const listeners = new Set<ScrollReturnListener>();
 let currentState: ScrollReturnState | null = null;
 let nextJumpId = 1;
+let scrollReturnExecutor: ProgrammaticReturnScrollHandler | null = null;
 
 function notifyListeners(): void {
   listeners.forEach((listener) => {
@@ -137,6 +140,17 @@ export function dismissScrollReturn(): void {
   notifyListeners();
 }
 
+export function registerScrollReturnExecutor(
+  handler: ProgrammaticReturnScrollHandler
+): () => void {
+  scrollReturnExecutor = handler;
+  return () => {
+    if (scrollReturnExecutor === handler) {
+      scrollReturnExecutor = null;
+    }
+  };
+}
+
 /**
  * Executa o retorno suave à posição anterior registrada e limpa o estado.
  */
@@ -150,8 +164,12 @@ export function triggerScrollReturn(): boolean {
   dismissScrollReturn();
   notifyReadingPaceProgrammaticJump();
 
+  if (scrollReturnExecutor && scrollReturnExecutor(originY)) {
+    return true;
+  }
+
   if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-    window.scrollTo({ top: originY, left: 0, behavior: 'smooth' });
+    scrollWindowSafely(originY, 'smooth');
   }
 
   return true;
@@ -284,5 +302,6 @@ export function createScrollSettleTracker(
 export function resetScrollReturnServiceForTests(): void {
   currentState = null;
   nextJumpId = 1;
+  scrollReturnExecutor = null;
   listeners.clear();
 }

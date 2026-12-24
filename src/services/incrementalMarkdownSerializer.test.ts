@@ -246,4 +246,58 @@ describe('incrementalMarkdownSerializer', () => {
     expect(ranges[2].start).toBe(ranges[2].end);
     expect(md.slice(ranges[3].start, ranges[3].end)).toBe('Art. 2º Segundo');
   });
+
+  it('serializa documentos virtualizados em docSection com paridade exata byte-a-byte', () => {
+    const sectionSchema = new Schema({
+      nodes: {
+        doc: { content: '(docSection | block)+' },
+        docSection: {
+          content: 'block+',
+          attrs: { sectionId: { default: '' }, estimatedHeight: { default: 800 } },
+          toDOM: () => ['div', { class: 'pm-doc-section' }, 0],
+        },
+        paragraph: {
+          group: 'block',
+          content: 'inline*',
+          toDOM: () => ['p', 0],
+        },
+        heading: {
+          attrs: { level: { default: 1 } },
+          group: 'block',
+          content: 'inline*',
+          toDOM: (node) => [`h${node.attrs.level}`, 0],
+        },
+        text: { group: 'inline' },
+      },
+      marks: {
+        bold: { toDOM: () => ['strong', 0] },
+      },
+    });
+
+    const serializer = createTestSerializer();
+    const h1 = sectionSchema.node('heading', { level: 1 }, [sectionSchema.text('Título I')]);
+    const p1 = sectionSchema.node('paragraph', null, [sectionSchema.text('Art. 1º')]);
+    const h2 = sectionSchema.node('heading', { level: 2 }, [sectionSchema.text('Seção II')]);
+    const p2 = sectionSchema.node('paragraph', null, [sectionSchema.text('Art. 2º')]);
+
+    const flatDoc = sectionSchema.node('doc', null, [h1, p1, h2, p2]);
+    const sectionedDoc = sectionSchema.node('doc', null, [
+      sectionSchema.node('docSection', { sectionId: 's-0' }, [h1, p1]),
+      sectionSchema.node('docSection', { sectionId: 's-1' }, [h2, p2]),
+    ]);
+
+    const flatOut = serializeDocIncrementally({
+      isDestroyed: false,
+      state: { doc: flatDoc },
+      storage: { markdown: { serializer } },
+    } as any);
+    const sectionedOut = serializeDocIncrementally({
+      isDestroyed: false,
+      state: { doc: sectionedDoc },
+      storage: { markdown: { serializer } },
+    } as any);
+
+    expect(sectionedOut).toBe(flatOut);
+    expect(sectionedOut).toBe('# Título I\n\nArt. 1º\n\n## Seção II\n\nArt. 2º');
+  });
 });

@@ -10,6 +10,11 @@ import {
   findLatestHighlightInfo,
   scrollToLatestHighlightInContainer,
 } from '../services/highlightIdService';
+import {
+  isEditorVirtualized,
+  prepareSectionForPos,
+  prepareSectionForY,
+} from '../components/editor/DocSectionExtension';
 
 /** Máximo de frames para estabilizar a posição (ex.: tabelas largas, fontes ou imagens). */
 const MAX_RESTORE_FRAMES = 18;
@@ -59,21 +64,42 @@ export function useTabScrollRestoration(
       }
     }
 
-    const handleWindowScroll = (): void => {
+    const SCROLL_SAVE_THROTTLE_MS = 120;
+    let saveTimerId: ReturnType<typeof setTimeout> | null = null;
+    let lastSaveAt = 0;
+
+    const flushSave = (): void => {
+      saveTimerId = null;
+      lastSaveAt = Date.now();
       if (isRestoringRef.current) return;
       const state = useAppStore.getState();
       const currentTabId = state.activeTabId;
       const currentDocId = state.document?.docId;
       if (!currentTabId || !currentDocId) return;
+      saveTabScrollPosition(currentTabId, lastKnownScrollYRef.current, currentDocId);
+    };
 
-      const currentY = window.scrollY;
-      lastKnownScrollYRef.current = currentY;
-      saveTabScrollPosition(currentTabId, currentY, currentDocId);
+    const handleWindowScroll = (): void => {
+      if (isRestoringRef.current) return;
+      lastKnownScrollYRef.current = window.scrollY;
+
+      const elapsed = Date.now() - lastSaveAt;
+      if (elapsed >= SCROLL_SAVE_THROTTLE_MS && saveTimerId === null) {
+        flushSave();
+        return;
+      }
+      if (saveTimerId === null) {
+        saveTimerId = setTimeout(flushSave, Math.max(0, SCROLL_SAVE_THROTTLE_MS - elapsed));
+      }
     };
 
     window.addEventListener('scroll', handleWindowScroll, { passive: true });
     return () => {
       window.removeEventListener('scroll', handleWindowScroll);
+      if (saveTimerId !== null) {
+        clearTimeout(saveTimerId);
+        saveTimerId = null;
+      }
     };
   }, []);
 
@@ -115,8 +141,9 @@ export function useTabScrollRestoration(
     lastHandledKeyRef.current = compositeKey;
 
     const savedY = getTabScrollPosition(activeTabId, docId);
-    const shouldScrollToLatestHighlight =
-      savedY === null && Boolean(findLatestHighlightInfo(editor.state.doc));
+    const latestHighlightInfo =
+      savedY === null ? findLatestHighlightInfo(editor.state.doc) : null;
+    const shouldScrollToLatestHighlight = Boolean(latestHighlightInfo);
 
     // No primeiro mount absoluto da página sem posição salva e sem grifos para focar:
     if (previousKey === null && savedY === null && !shouldScrollToLatestHighlight) {
@@ -129,6 +156,15 @@ export function useTabScrollRestoration(
     if (previousKey === compositeKey) {
       isRestoringRef.current = false;
       return;
+    }
+
+    // Em documentos virtualizados, pré-monta a seção alvo antes de medir/restaurar scroll
+    if (isEditorVirtualized(editor)) {
+      if (latestHighlightInfo) {
+        prepareSectionForPos(editor, latestHighlightInfo.pos, false);
+      } else if (savedY !== null && savedY > 0) {
+        prepareSectionForY(editor, savedY, false);
+      }
     }
 
     const resolveCurrentTargetY = (): number => {

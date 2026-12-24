@@ -110,4 +110,56 @@ describe('headingFoldService', () => {
     // Alvo no H1 raiz (pos 2): nenhum ancestral
     expect(findAncestorFoldedHeadingsForPos(blocks, folded, 2)).toEqual([]);
   });
+
+  it('collectTopLevelBlocks desce em nós docSection preservando a posição ProseMirror exata', () => {
+    const section0Children = [
+      { type: { name: 'heading' }, attrs: { level: 1 }, nodeSize: 12 },
+      { type: { name: 'paragraph' }, attrs: {}, nodeSize: 18 },
+    ];
+    const section1Children = [
+      { type: { name: 'heading' }, attrs: { level: 2 }, nodeSize: 10 },
+      { type: { name: 'paragraph' }, attrs: {}, nodeSize: 14 },
+    ];
+    const sections = [
+      {
+        type: { name: 'docSection' },
+        nodeSize: 32, // 1 + 12 + 18 + 1
+        forEach: (cb: (n: any, off: number) => void) => {
+          let off = 0;
+          for (const c of section0Children) {
+            cb(c, off);
+            off += c.nodeSize;
+          }
+        },
+      },
+      {
+        type: { name: 'docSection' },
+        nodeSize: 26, // 1 + 10 + 14 + 1
+        forEach: (cb: (n: any, off: number) => void) => {
+          let off = 0;
+          for (const c of section1Children) {
+            cb(c, off);
+            off += c.nodeSize;
+          }
+        },
+      },
+    ];
+
+    const fakeDoc = {
+      forEach: (cb: (n: any, off: number) => void) => {
+        let off = 0;
+        for (const s of sections) {
+          cb(s, off);
+          off += s.nodeSize;
+        }
+      },
+    };
+
+    expect(collectTopLevelBlocks(fakeDoc)).toEqual([
+      { pos: 1, nodeSize: 12, typeName: 'heading', headingLevel: 1 },
+      { pos: 13, nodeSize: 18, typeName: 'paragraph', headingLevel: null },
+      { pos: 33, nodeSize: 10, typeName: 'heading', headingLevel: 2 },
+      { pos: 43, nodeSize: 14, typeName: 'paragraph', headingLevel: null },
+    ]);
+  });
 });

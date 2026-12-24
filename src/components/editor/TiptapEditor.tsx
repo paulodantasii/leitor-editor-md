@@ -25,6 +25,24 @@ import {
   expandFoldedHeadingsForPos,
   resetHeadingFolds,
 } from './HeadingFoldExtension';
+import {
+  DocSectionExtension,
+  VirtualizedDocument,
+  clearMeasuredSectionHeights,
+  isEditorVirtualized,
+  loadMarkdownIntoEditor,
+  prepareSectionForPos,
+  prepareSectionForY,
+  sectionVirtualizationPluginKey,
+  setMountedSectionWindow,
+  setVirtualizationPrintMode,
+} from './DocSectionExtension';
+import {
+  collectSectionMetas,
+  computeSectionWindow,
+  findSectionIndexByViewportLine,
+  findSectionIndexForPos,
+} from '../../services/sectionVirtualizationService';
 import { FloatingHighlightPopover } from './FloatingHighlightPopover';
 import { EditorToolbar } from './EditorToolbar';
 import { SearchHighlightExtension } from './SearchHighlightExtension';
@@ -44,6 +62,8 @@ import {
 import { useTabScrollRestoration } from '../../hooks/useTabScrollRestoration';
 import {
   createHighlightTransaction,
+  findHighlightPosById,
+  findLatestHighlightInfo,
   parseSequentialHighlightId,
   primeHighlightIdScope,
   registerScrollToLatestHighlightHandler,
@@ -86,6 +106,7 @@ import {
   registerNavigateToHeadingHandler,
   requestNavigateToHeading,
   registerCopySectionHandler,
+  registerResolveHeadingRectHandler,
   pulseHeadingElement,
 } from '../../services/tocService';
 import {
@@ -93,7 +114,14 @@ import {
   isSafeLinkHref,
   findHeadingIndexByAnchor,
 } from '../../services/headingAnchorService';
-import { recordScrollJump } from '../../services/scrollReturnService';
+import {
+  recordScrollJump,
+  registerScrollReturnExecutor,
+} from '../../services/scrollReturnService';
+import {
+  scrollWindowSafely,
+  setActiveDocumentVirtualized,
+} from '../../services/scrollNavigationService';
 import { extractSectionMarkdownByHeadingIndex } from '../../services/sectionCopyService';
 import { stripNonMarkdownMarksFromSlice } from '../../services/readingCopyService';
 import {
@@ -140,6 +168,8 @@ function countHighlightsInRawMarkdown(markdown: string): number {
   return uniqueIds.size + unassignedCount;
 }
 
+const LARGE_DOC_WARMUP_BLOCK_THRESHOLD = 500;
+
 /**
  * Seleciona e rola até a tag <mark> correspondente a um ID no textarea de Modo Código-Fonte.
  */
@@ -165,7 +195,7 @@ function scrollToMarkIdInSourceTextarea(
       targetY: estimatedY,
       docId: useAppStore.getState().document?.docId ?? null,
     });
-    window.scrollTo({ top: estimatedY, left: 0, behavior: 'smooth' });
+    scrollWindowSafely(estimatedY, 'smooth');
   }
 }
 
@@ -268,7 +298,7 @@ export const TiptapEditor: React.FC = () => {
   const warmUpCancelRef = useRef<(() => void) | null>(null);
   const highlightTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const lastEmittedMarkdownRef = useRef<string | null>(null);
-  const currentLoadedDocIdRef = useRef<string | null | undefined>(null);
+  const currentLoadedDocIdRef = useRef<string | null | undefined>('__uninitialized__');
   const markdownDebounceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const markdownIdleCallbackRef = useRef<number | null>(null);
   const highlightCountDebounceTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -276,8 +306,19 @@ export const TiptapEditor: React.FC = () => {
   const tocScrollRafRef = useRef<number | null>(null);
   const navigationLockRef = useRef<number | null>(null);
 
-  // Estado e refs do Modo Código-Fonte (Markdown puro)
-  const [rawContent, setRawContent] = useState<string>(() => useAppStore.getState().document?.content || '');
+  // Refs de controle da virtualização de seções e rolagem suave segura
+  const isProgrammaticScrollingRef = useRef<boolean>(false);
+  const programmaticScrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const programmaticScrollEndListenerRef = useRef<(() => void) | null>(null);
+  const programmaticTargetSectionRef = useRef<number | null>(null);
+  const lastScrollSampleRef = useRef<{ y: number; time: number }>({ y: 0, time: 0 });
+  const fastScrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastWindowWidthRef = useRef<number>(typeof window !== 'undefined' ? window.innerWidth : 0);
+
+  // Estado e refs do Modo Código-Fonte (Markdown puro — mantém string em memória apenas quando ativo)
+  const [rawContent, setRawContent] = useState<string>(() =>
+    useAppStore.getState().isSourceMode ? (useAppStore.getState().document?.content || '') : ''
+  );
   const rawContentRef = useRef<string>(rawContent);
   const isSourceModeRef = useRef<boolean>(isSourceMode);
   const prevIsSourceModeRef = useRef<boolean>(isSourceMode);
@@ -509,7 +550,10 @@ export const TiptapEditor: React.FC = () => {
   // Initialize Tiptap Editor
   const editor = useEditor({
     extensions: [
+      VirtualizedDocument,
+      DocSectionExtension,
       StarterKit.configure({
+        document: false,
         heading: { levels: [1, 2, 3, 4, 5, 6] },
         codeBlock: false,
       }),
@@ -585,7 +629,7 @@ export const TiptapEditor: React.FC = () => {
       Markdown.configure({ html: true, transformPastedText: true, transformCopiedText: true, breaks: true }),
     ],
     shouldRerenderOnTransaction: false,
-    content: parseMarkdownWithHighlightComments(useAppStore.getState().document?.content || '').bodyMarkdown,
+    content: '',
     editable: isEditable,
     editorProps: {
       transformCopied: (slice, view) => {
@@ -772,6 +816,48 @@ export const TiptapEditor: React.FC = () => {
         const localTops = measureMultipleTextareaOffsetsTopPx(textarea, md, charOffsets);
         const estimatedTops = localTops.map((localY) => rect.top + localY);
         return findActiveHeadingIndexByTops(estimatedTops, thresholdY);
+      }
+
+      if (isEditorVirtualized(editorRef.current)) {
+        const currentEditor = editorRef.current;
+        if (!currentEditor || currentEditor.isDestroyed || !currentEditor.view) return 0;
+
+        const sectionEls = currentEditor.view.dom.querySelectorAll('.pm-doc-section');
+        if (sectionEls.length === 0) return 0;
+
+        const bounds: Array<{ top: number; bottom: number }> = [];
+        for (let i = 0; i < sectionEls.length; i++) {
+          const rect = (sectionEls[i] as HTMLElement).getBoundingClientRect();
+          bounds.push({ top: rect.top, bottom: rect.bottom });
+        }
+        const activeSectionIdx = findSectionIndexByViewportLine(bounds, thresholdY);
+        const mdHeadings = precomputedHeadings ?? getTocSnapshot().headings;
+        const sections = collectSectionMetas(currentEditor.state.doc);
+        if (mdHeadings.length === 0 || sections.length === 0) return 0;
+
+        // Varre apenas os headings da seção ativa (e fallback para a seção anterior) via nodeDOM O(1)
+        let activeIdx = -1;
+        for (let i = 0; i < mdHeadings.length; i++) {
+          const h = mdHeadings[i];
+          if (typeof h.pmPos !== 'number') continue;
+          const hSecIdx = findSectionIndexForPos(sections, h.pmPos);
+          if (hSecIdx < activeSectionIdx) {
+            activeIdx = i;
+            continue;
+          }
+          if (hSecIdx > activeSectionIdx) {
+            break;
+          }
+          const domNode = currentEditor.view.nodeDOM(h.pmPos) as HTMLElement | null;
+          if (domNode && typeof domNode.getBoundingClientRect === 'function') {
+            if (domNode.getBoundingClientRect().top <= thresholdY) {
+              activeIdx = i;
+            } else {
+              break;
+            }
+          }
+        }
+        return activeIdx === -1 ? 0 : activeIdx;
       }
 
       const queryValidHeadingEls = (): HTMLElement[] => {
@@ -988,6 +1074,19 @@ export const TiptapEditor: React.FC = () => {
         warmUpCancelRef.current();
         warmUpCancelRef.current = null;
       }
+      if (programmaticScrollSettleTimerRef.current) {
+        clearTimeout(programmaticScrollSettleTimerRef.current);
+        programmaticScrollSettleTimerRef.current = null;
+      }
+      if (fastScrollSettleTimerRef.current) {
+        clearTimeout(fastScrollSettleTimerRef.current);
+        fastScrollSettleTimerRef.current = null;
+      }
+      if (programmaticScrollEndListenerRef.current) {
+        window.removeEventListener('scrollend', programmaticScrollEndListenerRef.current);
+        programmaticScrollEndListenerRef.current = null;
+      }
+      setActiveDocumentVirtualized(false);
       setActiveCommentCount(0);
       resetTocState();
     };
@@ -1013,13 +1112,19 @@ export const TiptapEditor: React.FC = () => {
     hydrateDocHighlightComments(docId, parsed.comments, true);
 
     lastEmittedMarkdownRef.current = nextContent;
-    rawContentRef.current = nextContent;
-    setRawContent(nextContent);
+    if (isSourceModeRef.current) {
+      rawContentRef.current = nextContent;
+      setRawContent(nextContent);
+    } else if (rawContentRef.current !== '') {
+      rawContentRef.current = '';
+      setRawContent('');
+    }
 
     if (!parsed.bodyMarkdown) {
       warmUpCancelRef.current?.();
       warmUpCancelRef.current = null;
       editor.commands.clearContent(false);
+      setActiveDocumentVirtualized(false);
       updateHighlightCount(editor);
       syncCommentVisualsAndCount(editor);
       refreshTocStructure(editor);
@@ -1027,8 +1132,17 @@ export const TiptapEditor: React.FC = () => {
     }
 
     warmUpCancelRef.current?.();
-    editor.commands.setContent(parsed.bodyMarkdown, false);
-    warmUpCancelRef.current = warmUpIncrementalMarkdownCache(editor);
+    warmUpCancelRef.current = null;
+    const isVirtualized = loadMarkdownIntoEditor(editor, parsed.bodyMarkdown);
+    setActiveDocumentVirtualized(isVirtualized);
+    const storeState = useAppStore.getState();
+    if (
+      (!isVirtualized && editor.state.doc.childCount <= LARGE_DOC_WARMUP_BLOCK_THRESHOLD) ||
+      storeState.isEditable ||
+      storeState.isHighlightMode
+    ) {
+      warmUpCancelRef.current = warmUpIncrementalMarkdownCache(editor);
+    }
     updateHighlightCount(editor);
     syncCommentVisualsAndCount(editor);
     requestAnimationFrame(() => {
@@ -1053,16 +1167,29 @@ export const TiptapEditor: React.FC = () => {
       hydrateDocHighlightComments(nextDoc.docId, parsed.comments, true);
 
       lastEmittedMarkdownRef.current = nextDoc.content;
-      rawContentRef.current = nextDoc.content;
       isRawDirtyRef.current = false;
-      setRawContent(nextDoc.content);
+      if (isSourceModeRef.current) {
+        rawContentRef.current = nextDoc.content;
+        setRawContent(nextDoc.content);
+      } else if (rawContentRef.current !== '') {
+        rawContentRef.current = '';
+        setRawContent('');
+      }
 
       const currentEditor = editorRef.current;
       if (currentEditor && !currentEditor.isDestroyed) {
         warmUpCancelRef.current?.();
+        warmUpCancelRef.current = null;
         resetHeadingFolds(currentEditor);
-        currentEditor.commands.setContent(parsed.bodyMarkdown, false);
-        warmUpCancelRef.current = warmUpIncrementalMarkdownCache(currentEditor);
+        const isVirtualized = loadMarkdownIntoEditor(currentEditor, parsed.bodyMarkdown);
+        setActiveDocumentVirtualized(isVirtualized);
+        if (
+          (!isVirtualized && currentEditor.state.doc.childCount <= LARGE_DOC_WARMUP_BLOCK_THRESHOLD) ||
+          state.isEditable ||
+          state.isHighlightMode
+        ) {
+          warmUpCancelRef.current = warmUpIncrementalMarkdownCache(currentEditor);
+        }
         updateHighlightCount(currentEditor);
         setCommentsVersion((v) => v + 1);
         requestAnimationFrame(() => {
@@ -1191,17 +1318,40 @@ export const TiptapEditor: React.FC = () => {
         hydrateDocHighlightComments(useAppStore.getState().document?.docId, parsed.comments, true);
         lastEmittedMarkdownRef.current = latestRaw;
         warmUpCancelRef.current?.();
-        editor.commands.setContent(parsed.bodyMarkdown, false);
-        warmUpCancelRef.current = warmUpIncrementalMarkdownCache(editor);
+        warmUpCancelRef.current = null;
+        const isVirtualized = loadMarkdownIntoEditor(editor, parsed.bodyMarkdown);
+        setActiveDocumentVirtualized(isVirtualized);
+        const currentStore = useAppStore.getState();
+        if (
+          (!isVirtualized && editor.state.doc.childCount <= LARGE_DOC_WARMUP_BLOCK_THRESHOLD) ||
+          currentStore.isEditable ||
+          currentStore.isHighlightMode
+        ) {
+          warmUpCancelRef.current = warmUpIncrementalMarkdownCache(editor);
+        }
         updateHighlightCount(editor);
         setCommentsVersion((v) => v + 1);
         isRawDirtyRef.current = false;
       }
 
+      // Libera a cópia duplicada do Markdown bruto da memória ao voltar ao modo visual
+      rawContentRef.current = '';
+      setRawContent('');
+
       const raf1 = requestAnimationFrame(() => {
         const container = containerRef.current;
         if (container) {
-          const blockRanges = getTopLevelBlockCharRanges(editor);
+          if (isEditorVirtualized(editor) && editor && !editor.isDestroyed) {
+            const totalHeight = Math.max(
+              0,
+              document.documentElement.scrollHeight - window.innerHeight
+            );
+            const approxY = Math.round(anchorToRestore.globalProgress * totalHeight);
+            prepareSectionForY(editor, approxY, false);
+          }
+          const blockRanges = isEditorVirtualized(editor)
+            ? undefined
+            : getTopLevelBlockCharRanges(editor);
           const targetScrollY = resolveVisualTargetScrollY(container, anchorToRestore, blockRanges);
           window.scrollTo({ top: targetScrollY, left: 0, behavior: 'instant' });
 
@@ -1248,7 +1398,7 @@ export const TiptapEditor: React.FC = () => {
     }
   }, [rawContent, isSourceMode, preferences.fontSize, preferences.textWidth]);
 
-  // Garante que a impressão/PDF (window.print) a partir do Modo Código-Fonte reflita o texto mais recente no ProseMirror
+  // Garante que a impressão/PDF (window.print) reflita o texto mais recente e monte todas as seções virtualizadas
   useEffect(() => {
     const handleBeforePrint = () => {
       if (isSourceModeRef.current && editor && !editor.isDestroyed) {
@@ -1258,13 +1408,26 @@ export const TiptapEditor: React.FC = () => {
         if (isRawDirtyRef.current) {
           const parsed = parseMarkdownWithHighlightComments(rawContentRef.current);
           hydrateDocHighlightComments(useAppStore.getState().document?.docId, parsed.comments, true);
-          editor.commands.setContent(parsed.bodyMarkdown, false);
+          const isVirtualized = loadMarkdownIntoEditor(editor, parsed.bodyMarkdown);
+          setActiveDocumentVirtualized(isVirtualized);
           isRawDirtyRef.current = false;
         }
       }
+      if (editor && !editor.isDestroyed && isEditorVirtualized(editor)) {
+        setVirtualizationPrintMode(editor, true);
+      }
+    };
+    const handleAfterPrint = () => {
+      if (editor && !editor.isDestroyed && isEditorVirtualized(editor)) {
+        setVirtualizationPrintMode(editor, false);
+      }
     };
     window.addEventListener('beforeprint', handleBeforePrint);
-    return () => window.removeEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+    };
   }, [editor, flushContent]);
 
   // Atalhos de teclado quando em Modo Edição:
@@ -1328,6 +1491,96 @@ export const TiptapEditor: React.FC = () => {
     []
   );
 
+  // Atualiza a janela deslizante de seções virtualizadas ao redor da linha de leitura
+  const syncVirtualizedWindowNow = useCallback(
+    (forcedCenterIndex?: number | null) => {
+      const currentEditor = editorRef.current;
+      if (!currentEditor || currentEditor.isDestroyed || !currentEditor.view) return;
+      const pluginState = sectionVirtualizationPluginKey.getState(currentEditor.state);
+      if (!pluginState || !pluginState.isVirtualized) return;
+
+      let centerIdx = typeof forcedCenterIndex === 'number' ? forcedCenterIndex : -1;
+      if (centerIdx < 0) {
+        const sectionEls = currentEditor.view.dom.querySelectorAll('.pm-doc-section');
+        if (sectionEls.length === 0) return;
+        const thresholdY = getActiveHeadingThresholdY();
+        const bounds: Array<{ top: number; bottom: number }> = [];
+        for (let i = 0; i < sectionEls.length; i++) {
+          const rect = (sectionEls[i] as HTMLElement).getBoundingClientRect();
+          bounds.push({ top: rect.top, bottom: rect.bottom });
+        }
+        centerIdx = findSectionIndexByViewportLine(bounds, thresholdY);
+      }
+      if (centerIdx < 0) return;
+
+      const nextWindow = computeSectionWindow(centerIdx, pluginState.totalSections, 1);
+      setMountedSectionWindow(currentEditor, nextWindow, {
+        compensateScroll: true,
+        stickyTopPx: getStickyTopOffsetPx(),
+        onDidMount: () => scheduleCommentDomSync(currentEditor),
+      });
+    },
+    [scheduleCommentDomSync]
+  );
+
+  const settleProgrammaticScroll = useCallback(
+    (interruptedByUser = false) => {
+      if (programmaticScrollSettleTimerRef.current) {
+        clearTimeout(programmaticScrollSettleTimerRef.current);
+        programmaticScrollSettleTimerRef.current = null;
+      }
+      if (programmaticScrollEndListenerRef.current) {
+        window.removeEventListener('scrollend', programmaticScrollEndListenerRef.current);
+        programmaticScrollEndListenerRef.current = null;
+      }
+      const targetSec = interruptedByUser ? null : programmaticTargetSectionRef.current;
+      programmaticTargetSectionRef.current = null;
+      isProgrammaticScrollingRef.current = false;
+      syncVirtualizedWindowNow(targetSec);
+    },
+    [syncVirtualizedWindowNow]
+  );
+
+  const runProgrammaticSmoothScroll = useCallback(
+    (targetY: number, targetSectionIndex: number | null = null) => {
+      const currentEditor = editorRef.current;
+      if (!isEditorVirtualized(currentEditor)) {
+        scrollWindowSafely(targetY, 'smooth');
+        return;
+      }
+
+      if (programmaticScrollSettleTimerRef.current) {
+        clearTimeout(programmaticScrollSettleTimerRef.current);
+        programmaticScrollSettleTimerRef.current = null;
+      }
+      if (programmaticScrollEndListenerRef.current) {
+        window.removeEventListener('scrollend', programmaticScrollEndListenerRef.current);
+        programmaticScrollEndListenerRef.current = null;
+      }
+
+      isProgrammaticScrollingRef.current = true;
+      programmaticTargetSectionRef.current = targetSectionIndex;
+
+      const onScrollEnd = () => {
+        settleProgrammaticScroll(false);
+      };
+      programmaticScrollEndListenerRef.current = onScrollEnd;
+      window.addEventListener('scrollend', onScrollEnd, { once: true });
+
+      programmaticScrollSettleTimerRef.current = setTimeout(() => {
+        settleProgrammaticScroll(false);
+      }, 950);
+
+      scrollWindowSafely(targetY, 'smooth');
+    },
+    [settleProgrammaticScroll]
+  );
+
+  // Limpa alturas medidas das seções virtualizadas quando fonte ou largura mudam
+  useEffect(() => {
+    clearMeasuredSectionHeights(editorRef.current);
+  }, [preferences.fontSize, preferences.fontFamily, preferences.textWidth]);
+
   // Registra o comando de rolar até o grifo mais recente (acionado pelo Header ou tecla J)
   useEffect(() => {
     const unregister = registerScrollToLatestHighlightHandler(() => {
@@ -1343,23 +1596,45 @@ export const TiptapEditor: React.FC = () => {
       }
 
       const currentEditor = editorRef.current;
-      const runScroll = () => {
-        scrollToLatestHighlightInContainer(containerRef.current, currentEditor, {
+      const runScroll = (targetSectionIndex: number | null) => {
+        const targetY = scrollToLatestHighlightInContainer(containerRef.current, currentEditor, {
           behavior: 'smooth',
           pulse: true,
+          skipScroll: isEditorVirtualized(currentEditor),
           docId: useAppStore.getState().document?.docId ?? null,
         });
+        if (isEditorVirtualized(currentEditor) && targetY !== null) {
+          recordScrollJump({
+            originY: window.scrollY,
+            targetY,
+            docId: useAppStore.getState().document?.docId ?? null,
+          });
+          runProgrammaticSmoothScroll(targetY, targetSectionIndex);
+        }
       };
 
+      if (currentEditor && !currentEditor.isDestroyed && isEditorVirtualized(currentEditor)) {
+        const latestInfo = findLatestHighlightInfo(currentEditor.state.doc);
+        if (!latestInfo) return;
+        const { didChange, sectionIndex } = prepareSectionForPos(currentEditor, latestInfo.pos, true);
+        expandFoldedHeadingsForPos(currentEditor, latestInfo.pos);
+        if (didChange) {
+          requestAnimationFrame(() => runScroll(sectionIndex));
+        } else {
+          runScroll(sectionIndex);
+        }
+        return;
+      }
+
       if (expandSectionIfMarkHidden(currentEditor)) {
-        requestAnimationFrame(runScroll);
+        requestAnimationFrame(() => runScroll(null));
       } else {
-        runScroll();
+        runScroll(null);
       }
     });
 
     return unregister;
-  }, [expandSectionIfMarkHidden]);
+  }, [expandSectionIfMarkHidden, runProgrammaticSmoothScroll]);
 
   // Registra o comando de rolar até o comentário mais recente (acionado pelo Header ou tecla K)
   useEffect(() => {
@@ -1383,30 +1658,171 @@ export const TiptapEditor: React.FC = () => {
       const targetId = findLatestCommentedHighlightId(currentEditor.state.doc, commentsMap);
       if (!targetId) return;
 
-      const runScroll = () => {
-        scrollToHighlightByIdInContainer(containerRef.current, targetId, {
+      const runScroll = (targetSectionIndex: number | null) => {
+        const targetY = scrollToHighlightByIdInContainer(containerRef.current, targetId, {
           behavior: 'smooth',
           pulse: true,
+          skipScroll: isEditorVirtualized(currentEditor),
           docId: currentDocId ?? null,
         });
+        if (isEditorVirtualized(currentEditor) && targetY !== null) {
+          recordScrollJump({
+            originY: window.scrollY,
+            targetY,
+            docId: currentDocId ?? null,
+          });
+          runProgrammaticSmoothScroll(targetY, targetSectionIndex);
+        }
       };
 
+      if (isEditorVirtualized(currentEditor)) {
+        const targetPos = findHighlightPosById(currentEditor.state.doc, targetId);
+        if (targetPos !== null) {
+          const { didChange, sectionIndex } = prepareSectionForPos(currentEditor, targetPos, true);
+          expandFoldedHeadingsForPos(currentEditor, targetPos);
+          if (didChange) {
+            requestAnimationFrame(() => runScroll(sectionIndex));
+          } else {
+            runScroll(sectionIndex);
+          }
+          return;
+        }
+      }
+
       if (expandSectionIfMarkHidden(currentEditor, targetId)) {
-        requestAnimationFrame(runScroll);
+        requestAnimationFrame(() => runScroll(null));
       } else {
-        runScroll();
+        runScroll(null);
       }
     });
 
     return unregister;
-  }, [expandSectionIfMarkHidden]);
+  }, [expandSectionIfMarkHidden, runProgrammaticSmoothScroll]);
 
-  // Sincroniza o título ativo no sumário e breadcrumb em tempo real durante a rolagem da página (Scroll-Spy)
+  // Executor para o botão de retorno de scroll com pré-montagem e rolagem suave
   useEffect(() => {
-    const handleScrollOrResize = () => {
+    return registerScrollReturnExecutor((originY: number) => {
+      const currentEditor = editorRef.current;
+      if (!currentEditor || currentEditor.isDestroyed || !isEditorVirtualized(currentEditor)) {
+        return false;
+      }
+      const { didChange, sectionIndex } = prepareSectionForY(currentEditor, originY, true);
+      if (didChange) {
+        requestAnimationFrame(() => runProgrammaticSmoothScroll(originY, sectionIndex));
+      } else {
+        runProgrammaticSmoothScroll(originY, sectionIndex);
+      }
+      return true;
+    });
+  }, [runProgrammaticSmoothScroll]);
+
+  // Resolvedor de retângulo de título para ReadingStatusBar (funciona com seções virtualizadas)
+  useEffect(() => {
+    return registerResolveHeadingRectHandler((headingIndex: number) => {
+      const currentEditor = editorRef.current;
+      const heading = getTocSnapshot().headings[headingIndex];
+      if (!heading || !currentEditor || currentEditor.isDestroyed || !currentEditor.view) {
+        return null;
+      }
+
+      if (isEditorVirtualized(currentEditor) && typeof heading.pmPos === 'number') {
+        const domNode = currentEditor.view.nodeDOM(heading.pmPos) as HTMLElement | null;
+        if (domNode && typeof domNode.getBoundingClientRect === 'function') {
+          const r = domNode.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom };
+        }
+        const sections = collectSectionMetas(currentEditor.state.doc);
+        const secIdx = findSectionIndexForPos(sections, heading.pmPos);
+        if (secIdx >= 0) {
+          const secEl = currentEditor.view.dom.querySelector(
+            `.pm-doc-section[data-section-index="${secIdx}"]`
+          ) as HTMLElement | null;
+          if (secEl) {
+            const r = secEl.getBoundingClientRect();
+            return { top: r.top, bottom: r.bottom };
+          }
+        }
+        return null;
+      }
+
+      const cachedEl = cachedDomHeadingsRef.current[headingIndex];
+      if (cachedEl && cachedEl.isConnected) {
+        const r = cachedEl.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom };
+      }
+      return null;
+    });
+  }, []);
+
+  // Sincroniza o título ativo no sumário e a janela deslizante de seções durante a rolagem
+  useEffect(() => {
+    const handleScrollOrResize = (event?: Event) => {
+      if (event?.type === 'resize' && Math.abs(window.innerWidth - lastWindowWidthRef.current) > 8) {
+        lastWindowWidthRef.current = window.innerWidth;
+        clearMeasuredSectionHeights(editorRef.current);
+      }
+
+      const now = performance.now();
+      const currentY = window.scrollY;
+      const prevSample = lastScrollSampleRef.current;
+      const dtMs = Math.max(1, now - prevSample.time);
+      const velocityPxPerSec =
+        prevSample.time > 0 ? Math.abs(currentY - prevSample.y) / (dtMs / 1000) : 0;
+      lastScrollSampleRef.current = { y: currentY, time: now };
+
+      if (isProgrammaticScrollingRef.current && event?.type === 'scroll') {
+        if (programmaticScrollSettleTimerRef.current) {
+          clearTimeout(programmaticScrollSettleTimerRef.current);
+        }
+        programmaticScrollSettleTimerRef.current = setTimeout(() => {
+          settleProgrammaticScroll(false);
+        }, 200);
+        return;
+      }
+
       if (tocScrollRafRef.current !== null) return;
       tocScrollRafRef.current = requestAnimationFrame(() => {
         tocScrollRafRef.current = null;
+
+        const currentEditor = editorRef.current;
+        if (
+          !isSourceModeRef.current &&
+          currentEditor &&
+          !currentEditor.isDestroyed &&
+          isEditorVirtualized(currentEditor)
+        ) {
+          const pluginState = sectionVirtualizationPluginKey.getState(currentEditor.state);
+          if (pluginState && pluginState.isVirtualized) {
+            const sectionEls = currentEditor.view.dom.querySelectorAll('.pm-doc-section');
+            if (sectionEls.length > 0) {
+              const thresholdY = getActiveHeadingThresholdY();
+              const bounds: Array<{ top: number; bottom: number }> = [];
+              for (let i = 0; i < sectionEls.length; i++) {
+                const rect = (sectionEls[i] as HTMLElement).getBoundingClientRect();
+                bounds.push({ top: rect.top, bottom: rect.bottom });
+              }
+              const centerIdx = findSectionIndexByViewportLine(bounds, thresholdY);
+              const isMountedNow = pluginState.mountedIndices.has(centerIdx);
+
+              if (velocityPxPerSec > 3200 && !isMountedNow) {
+                if (fastScrollSettleTimerRef.current) {
+                  clearTimeout(fastScrollSettleTimerRef.current);
+                }
+                fastScrollSettleTimerRef.current = setTimeout(() => {
+                  fastScrollSettleTimerRef.current = null;
+                  syncVirtualizedWindowNow();
+                }, 90);
+              } else {
+                if (fastScrollSettleTimerRef.current) {
+                  clearTimeout(fastScrollSettleTimerRef.current);
+                  fastScrollSettleTimerRef.current = null;
+                }
+                syncVirtualizedWindowNow(centerIdx);
+              }
+            }
+          }
+        }
+
         const currentHeadings = getTocSnapshot().headings;
         if (currentHeadings.length === 0) return;
         const activeIdx = computeActiveHeadingInDom(currentHeadings.length, currentHeadings);
@@ -1423,14 +1839,21 @@ export const TiptapEditor: React.FC = () => {
         cancelAnimationFrame(tocScrollRafRef.current);
         tocScrollRafRef.current = null;
       }
+      if (fastScrollSettleTimerRef.current) {
+        clearTimeout(fastScrollSettleTimerRef.current);
+        fastScrollSettleTimerRef.current = null;
+      }
     };
-  }, [computeActiveHeadingInDom]);
+  }, [computeActiveHeadingInDom, settleProgrammaticScroll, syncVirtualizedWindowNow]);
 
-  // Libera a trava da navegação pelo sumário assim que o usuário volta a rolar ou interagir manualmente
+  // Libera a trava da navegação pelo sumário e o congelamento programático ao interagir manualmente
   useEffect(() => {
     const releaseNavigationLock = () => {
       if (navigationLockRef.current !== null) {
         navigationLockRef.current = null;
+      }
+      if (isProgrammaticScrollingRef.current) {
+        settleProgrammaticScroll(true);
       }
     };
 
@@ -1445,7 +1868,7 @@ export const TiptapEditor: React.FC = () => {
       window.removeEventListener('keydown', releaseNavigationLock);
       window.removeEventListener('mousedown', releaseNavigationLock);
     };
-  }, []);
+  }, [settleProgrammaticScroll]);
 
   // Registra o comando de navegação rápida para um título ao clicar no Sumário (TOC Popover)
   useEffect(() => {
@@ -1478,7 +1901,7 @@ export const TiptapEditor: React.FC = () => {
           targetY,
           docId: useAppStore.getState().document?.docId ?? null,
         });
-        window.scrollTo({ top: targetY, left: 0, behavior: 'smooth' });
+        scrollWindowSafely(targetY, 'smooth');
         updateTocState(mdHeadings, headingIndex);
         return;
       }
@@ -1488,17 +1911,75 @@ export const TiptapEditor: React.FC = () => {
       if (!container) return;
 
       const targetHeading = getTocSnapshot().headings[headingIndex];
+      const currentEditor = editorRef.current;
+
+      // Caminho virtualizado: pré-monta apenas a seção destino e desliza suavemente
+      if (
+        currentEditor &&
+        !currentEditor.isDestroyed &&
+        isEditorVirtualized(currentEditor) &&
+        typeof targetHeading?.pmPos === 'number'
+      ) {
+        const { didChange, sectionIndex } = prepareSectionForPos(
+          currentEditor,
+          targetHeading.pmPos,
+          true
+        );
+        const expandedAny = expandFoldedHeadingsForPos(currentEditor, targetHeading.pmPos);
+
+        const scrollToVirtualizedHeading = () => {
+          if (!currentEditor || currentEditor.isDestroyed || !currentEditor.view) return;
+          const targetEl = currentEditor.view.nodeDOM(targetHeading.pmPos!) as HTMLElement | null;
+          if (!targetEl) return;
+
+          navigationLockRef.current = headingIndex;
+
+          const rect = targetEl.getBoundingClientRect();
+          const rawTargetY = rect.top + window.scrollY - stickyOffset - 8;
+          const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          const targetScrollY = Math.max(0, Math.min(Math.round(rawTargetY), maxScrollY));
+
+          recordScrollJump({
+            originY: window.scrollY,
+            targetY: targetScrollY,
+            docId: useAppStore.getState().document?.docId ?? null,
+          });
+          runProgrammaticSmoothScroll(targetScrollY, sectionIndex);
+          setTocActiveIndex(headingIndex);
+          requestAnimationFrame(() => {
+            pulseHeadingElement(targetEl);
+          });
+        };
+
+        if (didChange || expandedAny) {
+          requestAnimationFrame(scrollToVirtualizedHeading);
+        } else {
+          scrollToVirtualizedHeading();
+        }
+        return;
+      }
+
       const expandedAny =
         typeof targetHeading?.pmPos === 'number'
-          ? expandFoldedHeadingsForPos(editorRef.current, targetHeading.pmPos)
+          ? expandFoldedHeadingsForPos(currentEditor, targetHeading.pmPos)
           : false;
 
       const scrollToTargetHeading = () => {
-        const domHeadings = Array.from(
-          container.querySelectorAll(
-            '.ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4, .ProseMirror h5, .ProseMirror h6'
-          )
-        ).filter((el) => (el.textContent || '').trim().length > 0) as HTMLElement[];
+        const expectedCount = getTocSnapshot().headings.length;
+        let domHeadings = cachedDomHeadingsRef.current;
+        if (
+          domHeadings.length === 0 ||
+          domHeadings.length !== expectedCount ||
+          !domHeadings[0].isConnected ||
+          !domHeadings[domHeadings.length - 1].isConnected
+        ) {
+          domHeadings = Array.from(
+            container.querySelectorAll(
+              '.ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4, .ProseMirror h5, .ProseMirror h6'
+            )
+          ).filter((el) => (el.textContent || '').trim().length > 0) as HTMLElement[];
+          cachedDomHeadingsRef.current = domHeadings;
+        }
 
         const targetEl = domHeadings[headingIndex];
         if (!targetEl) return;
@@ -1515,14 +1996,12 @@ export const TiptapEditor: React.FC = () => {
           targetY: targetScrollY,
           docId: useAppStore.getState().document?.docId ?? null,
         });
-        window.scrollTo({
-          top: targetScrollY,
-          left: 0,
-          behavior: 'smooth',
-        });
+        scrollWindowSafely(targetScrollY, 'smooth');
 
         setTocActiveIndex(headingIndex);
-        pulseHeadingElement(targetEl);
+        requestAnimationFrame(() => {
+          pulseHeadingElement(targetEl);
+        });
       };
 
       if (expandedAny) {
@@ -1533,7 +2012,7 @@ export const TiptapEditor: React.FC = () => {
     });
 
     return unregister;
-  }, []);
+  }, [runProgrammaticSmoothScroll]);
 
   // Registra o comando de cópia de seção acionado pelo Sumário (Outline)
   useEffect(() => {
@@ -1616,6 +2095,22 @@ export const TiptapEditor: React.FC = () => {
       editor.setEditable(isEditable, false);
     }
   }, [isEditable, editor]);
+
+  // Aquece o cache de serialização incremental sob demanda ao entrar em edição ou modo grifar
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (!isEditable && !isHighlightMode) return;
+    if (warmUpCancelRef.current) return;
+
+    const cancel = warmUpIncrementalMarkdownCache(editor);
+    warmUpCancelRef.current = cancel;
+    return () => {
+      if (warmUpCancelRef.current === cancel) {
+        cancel();
+        warmUpCancelRef.current = null;
+      }
+    };
+  }, [editor, docId, isEditable, isHighlightMode]);
 
   // Handle native selection in Highlight mode & iPad context menu suppression
   useEffect(() => {
@@ -1814,7 +2309,7 @@ export const TiptapEditor: React.FC = () => {
 
       <div
         ref={containerRef}
-        className={`relative w-full ${getContainerWidthClass()} transition-all duration-200 ${
+        className={`relative w-full ${getContainerWidthClass()} transition-[max-width] duration-200 ${
           preferences.fontFamily === 'serif' ? 'font-serif-editor' : 'font-sans-editor'
         } ${isHighlightMode ? 'highlight-mode-active' : ''} ${isEditable ? 'editor-mode-active' : ''} print:max-w-none print:w-full print:p-0 print:m-0`}
         style={{ fontSize: `${preferences.fontSize}px` }}
@@ -1900,7 +2395,7 @@ export const TiptapEditor: React.FC = () => {
           editor={editor} 
           className={`${
             showSourceEditor ? 'hidden print:block' : ''
-          } bg-white dark:bg-slate-800/90 shadow-sm border border-slate-200 dark:border-slate-700/60 rounded-xl p-4 sm:p-10 min-h-[75vh] max-w-full overflow-hidden print:shadow-none print:border-none print:p-0 print:min-h-0 print:bg-transparent print:dark:bg-transparent`} 
+          } bg-white dark:bg-slate-800/90 shadow-sm border border-slate-200 dark:border-slate-700/60 rounded-xl p-4 sm:p-10 min-h-[75vh] max-w-full overflow-x-clip print:shadow-none print:border-none print:p-0 print:min-h-0 print:bg-transparent print:dark:bg-transparent`} 
         />
       </div>
     </div>

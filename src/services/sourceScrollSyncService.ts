@@ -396,6 +396,21 @@ export function captureVisualScrollAnchor(
     anchorDocY
   );
 
+  // Em documentos virtualizados (com .pm-doc-section), usa progresso global direto
+  // porque apenas ~3 seções ficam montadas no DOM por vez.
+  if (container.querySelector('.pm-doc-section')) {
+    const mdHeadings = extractHeadingsFromMarkdown(markdown);
+    const estimatedCharOffset = Math.round(piecewise.globalProgress * markdown.length);
+    return {
+      isAtVeryTop: false,
+      isAtVeryBottom,
+      headingIndex: mdHeadings.length > 0 ? Math.min(mdHeadings.length - 1, Math.floor(piecewise.globalProgress * mdHeadings.length)) : -1,
+      segmentProgress: 0,
+      globalProgress: piecewise.globalProgress,
+      markdownCharOffset: estimatedCharOffset,
+    };
+  }
+
   // Tenta ancoragem exata 1:1 pelo bloco visual (.ProseMirror > *) na linha de leitura
   if (blockCharRanges && blockCharRanges.length > 0) {
     const blockEls = container.querySelectorAll(':scope .ProseMirror > *');

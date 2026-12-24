@@ -253,8 +253,42 @@ mark[data-has-comment="true"] {
 }
 
 /* Isola layout e estilo de cada bloco para que edições locais não forcem reflow no documento inteiro */
-.ProseMirror > * {
+.ProseMirror > *,
+.ProseMirror .pm-doc-section > * {
   contain: layout style;
+}
+
+.ProseMirror .pm-doc-section {
+  width: 100%;
+}
+
+.ProseMirror .pm-doc-section-placeholder {
+  contain: strict;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 14px,
+    rgba(148, 163, 184, 0.08) 14px,
+    rgba(148, 163, 184, 0.08) 26px,
+    transparent 26px,
+    transparent 40px
+  );
+  border-radius: 6px;
+}
+
+.dark .ProseMirror .pm-doc-section-placeholder {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 14px,
+    rgba(148, 163, 184, 0.06) 14px,
+    rgba(148, 163, 184, 0.06) 26px,
+    transparent 26px,
+    transparent 40px
+  );
 }
 
 /* Durante a restauração programática de scroll entre abas, desativa temporariamente

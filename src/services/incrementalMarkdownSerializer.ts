@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/react';
+import { DOC_SECTION_NODE_NAME } from './sectionVirtualizationService';
 
 /**
  * Cache imutável em memória associando cada nó de bloco de topo do ProseMirror
@@ -10,19 +11,39 @@ const blockMarkdownCache = new WeakMap<object, string>();
 
 const WARMUP_BATCH_SIZE = 80;
 
+function collectLogicalTopLevelBlocks(doc: any): ReadonlyArray<any> {
+  const blocks: any[] = [];
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    if (
+      child?.type?.name === DOC_SECTION_NODE_NAME &&
+      typeof child.childCount === 'number' &&
+      typeof child.child === 'function'
+    ) {
+      for (let j = 0; j < child.childCount; j++) {
+        blocks.push(child.child(j));
+      }
+    } else {
+      blocks.push(child);
+    }
+  }
+  return blocks;
+}
+
 function serializeSingleTopLevelBlock(
   serializer: { serialize: (content: any) => string },
   doc: any,
+  logicalBlocks: ReadonlyArray<any>,
   blockNode: any,
   index: number
 ): string {
   const isOrderedList = blockNode?.type?.name === 'orderedList';
 
   // Listas ordenadas consecutivas dependem da paridade do índice adjacente (. vs ))
-  if (isOrderedList && index > 0 && doc.child(index - 1)?.type?.name === 'orderedList') {
+  if (isOrderedList && index > 0 && logicalBlocks[index - 1]?.type?.name === 'orderedList') {
     let adjacentCount = 0;
     for (let k = index - 1; k >= 0; k--) {
-      if (doc.child(k)?.type?.name === 'orderedList') {
+      if (logicalBlocks[k]?.type?.name === 'orderedList') {
         adjacentCount++;
       } else {
         break;
@@ -34,8 +55,8 @@ function serializeSingleTopLevelBlock(
       type: doc.type,
       attrs: doc.attrs,
       childCount: adjacentCount + 1,
-      child: (idx: number) => doc.child(startOffset + idx),
-      firstChild: doc.child(startOffset),
+      child: (idx: number) => logicalBlocks[startOffset + idx],
+      firstChild: logicalBlocks[startOffset],
       lastChild: blockNode,
       forEach: (callback: (node: any, offset: number, idx: number) => void) => {
         callback(blockNode, 0, adjacentCount);
@@ -77,6 +98,7 @@ function serializeBlocksInternal(
   serializer: { serialize: (content: any) => string },
   collectRanges: boolean
 ): { markdown: string; ranges: BlockCharRange[] } {
+  const logicalBlocks = collectLogicalTopLevelBlocks(doc);
   const outputParts: string[] = [];
   const ranges: BlockCharRange[] = [];
   let cursor = 0;
@@ -84,9 +106,9 @@ function serializeBlocksInternal(
   let prevNonEmptyBlockNode: any = null;
   let prevRawBlockNode: any = null;
 
-  for (let i = 0; i < doc.childCount; i++) {
-    const blockNode = doc.child(i);
-    const blockMd = serializeSingleTopLevelBlock(serializer, doc, blockNode, i);
+  for (let i = 0; i < logicalBlocks.length; i++) {
+    const blockNode = logicalBlocks[i];
+    const blockMd = serializeSingleTopLevelBlock(serializer, doc, logicalBlocks, blockNode, i);
 
     if (blockMd.length > 0) {
       if (prevNonEmptyMd !== null) {
@@ -230,21 +252,22 @@ export function warmUpIncrementalMarkdownCache(editor: Editor | null): () => voi
     if (!doc || !serializer || typeof serializer.serialize !== 'function') return;
     if (typeof doc.childCount !== 'number' || typeof doc.child !== 'function') return;
 
-    const end = Math.min(doc.childCount, nextIndex + WARMUP_BATCH_SIZE);
+    const logicalBlocks = collectLogicalTopLevelBlocks(doc);
+    const end = Math.min(logicalBlocks.length, nextIndex + WARMUP_BATCH_SIZE);
     for (let i = nextIndex; i < end; i++) {
-      const blockNode = doc.child(i);
+      const blockNode = logicalBlocks[i];
       const isAdjacentOrdered =
         blockNode?.type?.name === 'orderedList' &&
         i > 0 &&
-        doc.child(i - 1)?.type?.name === 'orderedList';
+        logicalBlocks[i - 1]?.type?.name === 'orderedList';
 
       if (!isAdjacentOrdered && !blockMarkdownCache.has(blockNode)) {
-        serializeSingleTopLevelBlock(serializer, doc, blockNode, i);
+        serializeSingleTopLevelBlock(serializer, doc, logicalBlocks, blockNode, i);
       }
     }
 
     nextIndex = end;
-    if (nextIndex < doc.childCount) {
+    if (nextIndex < logicalBlocks.length) {
       scheduleNextBatch();
     }
   };

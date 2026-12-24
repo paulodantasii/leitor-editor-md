@@ -1,3 +1,5 @@
+import { DOC_SECTION_NODE_NAME } from './sectionVirtualizationService';
+
 export interface TopLevelBlockInfo {
   readonly pos: number;
   readonly nodeSize: number;
@@ -14,15 +16,15 @@ export interface FoldableHeadingRange {
 }
 
 /**
- * Coleta os blocos de nível raiz de um documento ProseMirror com posição, tamanho e nível de título.
+ * Coleta os blocos lógicos de nível raiz de um documento ProseMirror (descendo um nível
+ * quando agrupados em `docSection`), preservando a posição exata no ProseMirror.
  */
 export function collectTopLevelBlocks(doc: any): ReadonlyArray<TopLevelBlockInfo> {
   if (!doc || typeof doc.forEach !== 'function') {
     return [];
   }
 
-  const blocks: TopLevelBlockInfo[] = [];
-  doc.forEach((node: any, offset: number) => {
+  const pushBlock = (blocks: TopLevelBlockInfo[], node: any, pos: number) => {
     const typeName = String(node?.type?.name ?? '');
     let headingLevel: number | null = null;
     if (typeName === 'heading') {
@@ -31,11 +33,23 @@ export function collectTopLevelBlocks(doc: any): ReadonlyArray<TopLevelBlockInfo
     }
 
     blocks.push({
-      pos: offset,
+      pos,
       nodeSize: Number(node?.nodeSize ?? 0),
       typeName,
       headingLevel,
     });
+  };
+
+  const blocks: TopLevelBlockInfo[] = [];
+  doc.forEach((node: any, offset: number) => {
+    if (node?.type?.name === DOC_SECTION_NODE_NAME && typeof node.forEach === 'function') {
+      node.forEach((child: any, childOffset: number) => {
+        pushBlock(blocks, child, offset + 1 + childOffset);
+      });
+      return;
+    }
+
+    pushBlock(blocks, node, offset);
   });
 
   return blocks;

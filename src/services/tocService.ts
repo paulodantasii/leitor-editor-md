@@ -27,6 +27,9 @@ export interface TocStateSnapshot {
 type TocListener = (snapshot: TocStateSnapshot) => void;
 type NavigateToHeadingHandler = (headingIndex: number) => void;
 type CopySectionHandler = (headingIndex: number) => Promise<boolean> | boolean;
+type ResolveHeadingRectHandler = (
+  headingIndex: number
+) => { top: number; bottom: number } | null;
 
 let currentSnapshot: TocStateSnapshot = {
   headings: [],
@@ -36,6 +39,7 @@ let currentSnapshot: TocStateSnapshot = {
 let listeners: ReadonlyArray<TocListener> = [];
 let navigateHandler: NavigateToHeadingHandler | null = null;
 let copySectionHandler: CopySectionHandler | null = null;
+let resolveHeadingRectHandler: ResolveHeadingRectHandler | null = null;
 let activeHeadingPulseTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
@@ -292,11 +296,15 @@ export function pulseHeadingElement(el: HTMLElement | null): void {
     activeHeadingPulseTimer = null;
   }
 
+  const alreadyPulsing = el.classList.contains('heading-target-pulse');
+
   document.querySelectorAll('.heading-target-pulse').forEach((node) => {
     node.classList.remove('heading-target-pulse');
   });
 
-  void el.offsetWidth;
+  if (alreadyPulsing) {
+    void el.offsetWidth;
+  }
   el.classList.add('heading-target-pulse');
 
   activeHeadingPulseTimer = setTimeout(() => {
@@ -404,4 +412,22 @@ export function registerCopySectionHandler(handler: CopySectionHandler): () => v
 export async function requestCopySection(headingIndex: number): Promise<boolean> {
   if (!copySectionHandler) return false;
   return Boolean(await copySectionHandler(headingIndex));
+}
+
+export function registerResolveHeadingRectHandler(
+  handler: ResolveHeadingRectHandler
+): () => void {
+  resolveHeadingRectHandler = handler;
+  return () => {
+    if (resolveHeadingRectHandler === handler) {
+      resolveHeadingRectHandler = null;
+    }
+  };
+}
+
+export function resolveHeadingViewportRect(
+  headingIndex: number
+): { top: number; bottom: number } | null {
+  if (!resolveHeadingRectHandler) return null;
+  return resolveHeadingRectHandler(headingIndex);
 }

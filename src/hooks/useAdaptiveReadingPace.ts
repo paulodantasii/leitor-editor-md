@@ -148,7 +148,8 @@ export function useAdaptiveReadingPace(
 
       if (isRestoringScroll || now < jumpSuppressUntilRef.current) {
         const reanchored = recordPaceProgrammaticJump(sessionRef.current, safeOffset, now);
-        commitSession(reanchored);
+        sessionRef.current = reanchored;
+        SESSION_CACHE.set(reanchored.docId, reanchored);
         return;
       }
 
@@ -167,8 +168,16 @@ export function useAdaptiveReadingPace(
         });
       }
 
-      if (result.state !== sessionRef.current) {
+      const prevSession = sessionRef.current;
+      if (
+        result.didUpdateWpm ||
+        result.state.docSamples !== prevSession.docSamples ||
+        result.state.currentWpm !== prevSession.currentWpm
+      ) {
         commitSession(result.state);
+      } else if (result.state !== prevSession) {
+        sessionRef.current = result.state;
+        SESSION_CACHE.set(result.state.docId, result.state);
       }
     },
     [commitSession]

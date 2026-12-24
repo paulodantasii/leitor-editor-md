@@ -15,9 +15,11 @@ import {
 } from '../services/searchReplaceService';
 import { setSearchHighlightState } from '../components/editor/SearchHighlightExtension';
 import { expandFoldedHeadingsForPos } from '../components/editor/HeadingFoldExtension';
+import { isEditorVirtualized, prepareSectionForPos } from '../components/editor/DocSectionExtension';
 import { getStickyTopOffsetPx } from '../services/tocService';
 import { measureTextareaOffsetTopPx } from '../services/sourceScrollSyncService';
 import { recordScrollJump } from '../services/scrollReturnService';
+import { scrollWindowSafely } from '../services/scrollNavigationService';
 
 export interface UseDocumentSearchParams {
   readonly editor: Editor | null;
@@ -180,28 +182,34 @@ export function useDocumentSearch({
             targetY: targetScrollY,
             docId: docId ?? null,
           });
-          window.scrollTo({ top: targetScrollY, left: 0, behavior: 'smooth' });
+          scrollWindowSafely(targetScrollY, 'smooth');
         }
         return;
       }
 
       if (!editor || editor.isDestroyed) return;
 
+      const preparedSection = isEditorVirtualized(editor)
+        ? prepareSectionForPos(editor, match.from, true)
+        : { didChange: false, sectionIndex: -1 };
+
       const expandedHeading = expandFoldedHeadingsForPos(editor, match.from);
       let expandedCode = false;
-      try {
-        const domAt = editor.view.domAtPos(match.from);
-        const domEl =
-          domAt.node instanceof HTMLElement ? domAt.node : domAt.node?.parentElement;
-        const collapsedCodeBody = domEl?.closest('[data-code-collapsed="true"]') as HTMLElement | null;
-        if (collapsedCodeBody) {
-          collapsedCodeBody.dispatchEvent(
-            new CustomEvent('editor:expand-code-block', { bubbles: false })
-          );
-          expandedCode = true;
+      if (!preparedSection.didChange) {
+        try {
+          const domAt = editor.view.domAtPos(match.from);
+          const domEl =
+            domAt.node instanceof HTMLElement ? domAt.node : domAt.node?.parentElement;
+          const collapsedCodeBody = domEl?.closest('[data-code-collapsed="true"]') as HTMLElement | null;
+          if (collapsedCodeBody) {
+            collapsedCodeBody.dispatchEvent(
+              new CustomEvent('editor:expand-code-block', { bubbles: false })
+            );
+            expandedCode = true;
+          }
+        } catch {
+          // Posição pode estar fora da árvore DOM antes da re-renderização
         }
-      } catch {
-        // Posição pode estar fora da árvore DOM antes da re-renderização
       }
 
       const performVisualScroll = () => {
@@ -221,14 +229,14 @@ export function useDocumentSearch({
               targetY: targetScrollY,
               docId: docId ?? null,
             });
-            window.scrollTo({ top: targetScrollY, left: 0, behavior: 'smooth' });
+            scrollWindowSafely(targetScrollY, 'smooth');
           }
         } catch {
           // Posição pode ficar temporariamente fora do layout em transição
         }
       };
 
-      if (expandedHeading || expandedCode) {
+      if (preparedSection.didChange || expandedHeading || expandedCode) {
         requestAnimationFrame(performVisualScroll);
       } else {
         performVisualScroll();

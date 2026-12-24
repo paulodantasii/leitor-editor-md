@@ -14,6 +14,7 @@ import { TextSelection } from '@tiptap/pm/state';
 import { HighlightColor } from '../types';
 import { notifyReadingPaceProgrammaticJump } from './readingPaceService';
 import { recordScrollJump } from './scrollReturnService';
+import { scrollWindowSafely } from './scrollNavigationService';
 
 export const SEQUENTIAL_ID_MIN_LENGTH = 5;
 const SEQUENTIAL_ID_REGEX = /^[0-9a-z]{5,}$/;
@@ -619,6 +620,35 @@ export function findLatestHighlightInfo(doc: any): LatestHighlightTarget | null 
 }
 
 /**
+ * Encontra a posição ProseMirror inicial do primeiro fragmento de um grifo pelo `data-id`.
+ */
+export function findHighlightPosById(doc: any, targetId: string): number | null {
+  const cleanId = typeof targetId === 'string' ? targetId.trim() : '';
+  if (!cleanId || !doc || typeof doc.descendants !== 'function') {
+    return null;
+  }
+
+  let foundPos: number | null = null;
+  doc.descendants((node: any, pos: number) => {
+    if (foundPos !== null) return false;
+    if (!node?.isText || !Array.isArray(node.marks)) return true;
+
+    for (let i = 0; i < node.marks.length; i++) {
+      const mark = node.marks[i];
+      if (mark?.type?.name !== 'customHighlight') continue;
+      const rawId = typeof mark.attrs?.id === 'string' ? mark.attrs.id.trim() : '';
+      if (rawId === cleanId) {
+        foundPos = pos;
+        return false;
+      }
+    }
+    return true;
+  });
+
+  return foundPos;
+}
+
+/**
  * Aplica uma animação visual temporária (.mark-latest-pulse) nos elementos <mark> do grifo localizado.
  */
 export function pulseHighlightElements(elements: ReadonlyArray<HTMLElement>): void {
@@ -704,11 +734,7 @@ export function scrollToHighlightByIdInContainer(
         docId: options?.docId ?? null,
       });
     }
-    window.scrollTo({
-      top: targetScrollY,
-      left: 0,
-      behavior: options?.behavior ?? 'smooth',
-    });
+    scrollWindowSafely(targetScrollY, options?.behavior ?? 'smooth');
   }
 
   if (options?.pulse !== false) {
