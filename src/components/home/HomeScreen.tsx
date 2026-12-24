@@ -10,6 +10,7 @@ import {
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { OpenSourceModal } from '../modals/OpenSourceModal';
 import { saveRecentDocument } from '../../services/recentDocumentsService';
+import { isCloudProviderEnabled } from '../../services/cloud/cloudRef';
 
 export interface HomeScreenProps {
   isOverlay?: boolean;
@@ -24,6 +25,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isOverlay = false, onClo
     isOpenSourceModalOpen,
     setIsOpenSourceModalOpen,
     navigateToModal,
+    preferences,
+    cloudAccounts,
   } = useAppStore(
     useShallow((state) => ({
       openTab: state.openTab,
@@ -32,8 +35,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isOverlay = false, onClo
       isOpenSourceModalOpen: state.isOpenSourceModalOpen,
       setIsOpenSourceModalOpen: state.setIsOpenSourceModalOpen,
       navigateToModal: state.navigateToModal,
+      preferences: state.preferences,
+      cloudAccounts: state.cloudAccounts,
     }))
   );
+
+  const isGoogleEnabled = isCloudProviderEnabled(preferences, cloudAccounts, 'googledrive');
+  const isOneDriveEnabled = isCloudProviderEnabled(preferences, cloudAccounts, 'onedrive');
+  const openSubtitle =
+    isGoogleEnabled && isOneDriveEnabled
+      ? 'Carregar do dispositivo, Google Drive ou OneDrive'
+      : isGoogleEnabled
+      ? 'Carregar do dispositivo ou Google Drive'
+      : isOneDriveEnabled
+      ? 'Carregar do dispositivo ou OneDrive'
+      : 'Carregar um arquivo .md ou .txt do dispositivo';
 
   const { isStandalone } = usePwaInstall();
 
@@ -184,7 +200,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isOverlay = false, onClo
               Abrir Arquivo
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
-              Carregar do dispositivo, Google Drive ou OneDrive
+              {openSubtitle}
             </p>
           </div>
 

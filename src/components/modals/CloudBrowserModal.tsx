@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useAppStore } from '../../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
 import { getCloudProvider } from '../../services/cloud/cloudRegistry';
-import { getCloudDocId, getCloudProviderLabel, getCloudRef, withCloudRef } from '../../services/cloud/cloudRef';
+import { getCloudDocId, getCloudProviderLabel, getCloudRef, isCloudProviderEnabled, withCloudRef } from '../../services/cloud/cloudRef';
 import { isCloudError } from '../../services/cloud/cloudTypes';
 import { computeNextAvailableFileName, normalizeMarkdownFileName } from '../../services/cloud/cloudUtils';
 import { saveActiveDocument } from '../../services/documentSaveService';
@@ -42,6 +42,7 @@ export const CloudBrowserModal: React.FC = () => {
     closeDocument,
     cloudAccounts,
     cloudAuthStatus,
+    preferences,
     setCloudAccount,
     setCloudAuthStatus,
     currentDoc,
@@ -69,6 +70,7 @@ export const CloudBrowserModal: React.FC = () => {
       closeDocument: state.closeDocument,
       cloudAccounts: state.cloudAccounts,
       cloudAuthStatus: state.cloudAuthStatus,
+      preferences: state.preferences,
       setCloudAccount: state.setCloudAccount,
       setCloudAuthStatus: state.setCloudAuthStatus,
       currentDoc: state.document,
@@ -301,8 +303,13 @@ export const CloudBrowserModal: React.FC = () => {
 
   if (!isOpen) return null;
 
+  const isGoogleEnabled = isCloudProviderEnabled(preferences, cloudAccounts, 'googledrive');
+  const isOneDriveEnabled = isCloudProviderEnabled(preferences, cloudAccounts, 'onedrive');
+  const showProviderSwitch = isGoogleEnabled && isOneDriveEnabled;
+
   const handleSwitchProvider = (nextProvider: CloudProviderId) => {
     if (nextProvider === activeProvider) return;
+    if (!isCloudProviderEnabled(preferences, cloudAccounts, nextProvider)) return;
     setIsCloudModalOpen(true, nextProvider, oneDriveModalMode, oneDriveSuccessAction);
   };
 
@@ -696,34 +703,36 @@ export const CloudBrowserModal: React.FC = () => {
 
           <div className="flex items-center gap-1.5 shrink-0">
             {/* Switch rápido Google Drive | OneDrive */}
-            <div
-              role="group"
-              aria-label="Selecionar serviço em nuvem"
-              className="p-0.5 bg-slate-100 dark:bg-slate-900/70 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center text-[11px] font-semibold"
-            >
-              <button
-                type="button"
-                onClick={() => handleSwitchProvider('googledrive')}
-                className={`px-2 py-1 rounded-md transition-all cursor-pointer ${
-                  isGoogle
-                    ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                }`}
+            {showProviderSwitch && (
+              <div
+                role="group"
+                aria-label="Selecionar serviço em nuvem"
+                className="p-0.5 bg-slate-100 dark:bg-slate-900/70 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center text-[11px] font-semibold"
               >
-                Google Drive
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchProvider('onedrive')}
-                className={`px-2 py-1 rounded-md transition-all cursor-pointer ${
-                  !isGoogle
-                    ? 'bg-white dark:bg-slate-700 text-sky-600 dark:text-sky-400 shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-                }`}
-              >
-                OneDrive
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchProvider('googledrive')}
+                  className={`px-2 py-1 rounded-md transition-all cursor-pointer ${
+                    isGoogle
+                      ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Google Drive
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchProvider('onedrive')}
+                  className={`px-2 py-1 rounded-md transition-all cursor-pointer ${
+                    !isGoogle
+                      ? 'bg-white dark:bg-slate-700 text-sky-600 dark:text-sky-400 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                  }`}
+                >
+                  OneDrive
+                </button>
+              </div>
+            )}
 
             <button
               onClick={() => navigateToModal({ modal: 'settings' })}

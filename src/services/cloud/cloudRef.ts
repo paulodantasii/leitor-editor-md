@@ -1,4 +1,4 @@
-import { CloudProviderId } from '../../types';
+import { CloudProviderId, UserPreferences, UserProfile } from '../../types';
 
 export interface CloudRef {
   provider: CloudProviderId;
@@ -74,4 +74,20 @@ export function getCloudDocId(provider: CloudProviderId, itemId: string): string
 export function isSameCloudRef(a: CloudRef | null | undefined, b: CloudRef | null | undefined): boolean {
   if (!a || !b) return false;
   return a.provider === b.provider && a.itemId === b.itemId;
+}
+
+/**
+ * Indica se um provedor de nuvem deve aparecer nos menus do aplicativo.
+ * Provedores com conta conectada (ou sessão expirada) permanecem sempre visíveis.
+ * Provedores totalmente desconectados respeitam a preferência `enabledCloudProviders` (padrão: ativo).
+ */
+export function isCloudProviderEnabled(
+  preferences: Pick<UserPreferences, 'enabledCloudProviders'> | undefined | null,
+  cloudAccounts: Partial<Record<CloudProviderId, UserProfile | null>> | undefined | null,
+  provider: CloudProviderId
+): boolean {
+  if (cloudAccounts?.[provider]) {
+    return true;
+  }
+  return preferences?.enabledCloudProviders?.[provider] !== false;
 }

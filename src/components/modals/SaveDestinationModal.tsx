@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Cloud, Folder, HardDrive, Save, Sparkles } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
+import { useAppStore } from '../../store/useAppStore';
+import { isCloudProviderEnabled } from '../../services/cloud/cloudRef';
 import { MiddleEllipsisText } from '@/components/ui/MiddleEllipsisText';
 import { ModalCloseButton } from '../ui/ModalNavButtons';
 
@@ -25,6 +28,14 @@ export const SaveDestinationModal: React.FC<SaveDestinationModalProps> = ({
   documentTitle,
 }) => {
   const [lastDestination, setLastDestination] = useState<DestinationOption | null>(null);
+  const { preferences, cloudAccounts } = useAppStore(
+    useShallow((state) => ({
+      preferences: state.preferences,
+      cloudAccounts: state.cloudAccounts,
+    }))
+  );
+  const isGoogleEnabled = isCloudProviderEnabled(preferences, cloudAccounts, 'googledrive');
+  const isOneDriveEnabled = isCloudProviderEnabled(preferences, cloudAccounts, 'onedrive');
 
   useEffect(() => {
     if (isOpen && typeof localStorage !== 'undefined') {
@@ -96,64 +107,68 @@ export const SaveDestinationModal: React.FC<SaveDestinationModalProps> = ({
         {/* Action Options */}
         <div className="space-y-2.5">
           {/* Option 1: Google Drive */}
-          <button
-            type="button"
-            onClick={() => rememberAndRun('googledrive', onSaveToGoogleDrive)}
-            className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer ${
-              lastDestination === 'googledrive'
-                ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-600 ring-1 ring-emerald-400/40'
-                : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border-slate-200 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500'
-            }`}
-          >
-            <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <HardDrive className="w-5 h-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
-                  Salvar no Google Drive
+          {isGoogleEnabled && (
+            <button
+              type="button"
+              onClick={() => rememberAndRun('googledrive', onSaveToGoogleDrive)}
+              className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer ${
+                lastDestination === 'googledrive'
+                  ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-600 ring-1 ring-emerald-400/40'
+                  : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 border-slate-200 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500'
+              }`}
+            >
+              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                <HardDrive className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                    Salvar no Google Drive
+                  </div>
+                  {lastDestination === 'googledrive' && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300">
+                      <Sparkles className="w-3 h-3" /> Último usado
+                    </span>
+                  )}
                 </div>
-                {lastDestination === 'googledrive' && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300">
-                    <Sparkles className="w-3 h-3" /> Último usado
-                  </span>
-                )}
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Escolha a pasta no Meu Drive, navegue e sincronize automaticamente
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Escolha a pasta no Meu Drive, navegue e sincronize automaticamente
-              </div>
-            </div>
-          </button>
+            </button>
+          )}
 
           {/* Option 2: OneDrive */}
-          <button
-            type="button"
-            onClick={() => rememberAndRun('onedrive', onSaveToOneDrive)}
-            className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer ${
-              lastDestination === 'onedrive'
-                ? 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-400 dark:border-sky-600 ring-1 ring-sky-400/40'
-                : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-sky-50 dark:hover:bg-sky-950/30 border-slate-200 dark:border-slate-700 hover:border-sky-500 dark:hover:border-sky-500'
-            }`}
-          >
-            <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-sky-900/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <Cloud className="w-5 h-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400">
-                  Salvar no OneDrive
+          {isOneDriveEnabled && (
+            <button
+              type="button"
+              onClick={() => rememberAndRun('onedrive', onSaveToOneDrive)}
+              className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center gap-3 group cursor-pointer ${
+                lastDestination === 'onedrive'
+                  ? 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-400 dark:border-sky-600 ring-1 ring-sky-400/40'
+                  : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-sky-50 dark:hover:bg-sky-950/30 border-slate-200 dark:border-slate-700 hover:border-sky-500 dark:hover:border-sky-500'
+              }`}
+            >
+              <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-sky-900/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                <Cloud className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400">
+                    Salvar no OneDrive
+                  </div>
+                  {lastDestination === 'onedrive' && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/80 text-sky-700 dark:text-sky-300">
+                      <Sparkles className="w-3 h-3" /> Último usado
+                    </span>
+                  )}
                 </div>
-                {lastDestination === 'onedrive' && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/80 text-sky-700 dark:text-sky-300">
-                    <Sparkles className="w-3 h-3" /> Último usado
-                  </span>
-                )}
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Escolha a pasta na nuvem da Microsoft e sincronize com versionamento
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Escolha a pasta na nuvem da Microsoft e sincronize com versionamento
-              </div>
-            </div>
-          </button>
+            </button>
+          )}
 
           {/* Option 3: Local Device */}
           <button

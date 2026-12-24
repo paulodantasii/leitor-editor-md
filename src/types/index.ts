@@ -20,6 +20,7 @@ export interface UserPreferences {
   autoSync?: boolean;
   readingSpeedMode?: ReadingSpeedMode;
   fixedReadingWpm?: number;
+  enabledCloudProviders?: Partial<Record<CloudProviderId, boolean>>;
 }
 
 export type SyncStatus = 'idle' | 'saving' | 'saved' | 'offline-pending' | 'auth-expired' | 'error';

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
 import { getCloudProvider } from '../../services/cloud/cloudRegistry';
-import { getCloudProviderLabel } from '../../services/cloud/cloudRef';
+import { getCloudProviderLabel, isCloudProviderEnabled } from '../../services/cloud/cloudRef';
 import { isCloudError } from '../../services/cloud/cloudTypes';
 import { executeCleanAppReload } from '../../services/cleanReloadService';
 import { ReloadAppConfirmModal } from './ReloadAppConfirmModal';
@@ -181,11 +181,24 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const handleToggleProviderEnabled = (provider: CloudProviderId) => {
+    const currentlyEnabled = isCloudProviderEnabled(preferences, cloudAccounts, provider);
+    setPreferences((prev) => ({
+      ...prev,
+      enabledCloudProviders: {
+        ...(prev.enabledCloudProviders || {}),
+        [provider]: !currentlyEnabled,
+      },
+    }));
+  };
+
   const renderProviderBlock = (provider: CloudProviderId) => {
     const isGoogle = provider === 'googledrive';
     const label = getCloudProviderLabel(provider);
     const profile = cloudAccounts[provider];
     const status = cloudAuthStatus[provider];
+    const isEnabled = isCloudProviderEnabled(preferences, cloudAccounts, provider);
+    const isCompletelyDisconnected = !profile && status === 'disconnected';
     const clientIdVal = isGoogle ? googleClientId : azureClientId;
     const setClientIdVal = isGoogle ? setGoogleClientId : setAzureClientId;
     const isBusy = loadingProvider === provider;
@@ -196,7 +209,9 @@ export const SettingsModal: React.FC = () => {
     return (
       <div
         key={provider}
-        className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 rounded-xl space-y-3"
+        className={`bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 rounded-xl space-y-3 transition-opacity ${
+          isCompletelyDisconnected && !isEnabled ? 'opacity-75' : ''
+        }`}
       >
         {/* Linha da Conta + Status */}
         <div className="flex items-center justify-between gap-3">
@@ -222,6 +237,8 @@ export const SettingsModal: React.FC = () => {
                       ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300'
                       : status === 'expired'
                       ? 'bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300'
+                      : !isEnabled
+                      ? 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                       : 'bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
                 >
@@ -229,16 +246,22 @@ export const SettingsModal: React.FC = () => {
                     ? 'Conectado'
                     : status === 'expired'
                     ? 'Sessão expirada'
+                    : !isEnabled
+                    ? 'Desativado'
                     : 'Desconectado'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {profile ? `${profile.name} (${profile.email})` : 'Nenhuma conta conectada'}
+                {profile
+                  ? `${profile.name} (${profile.email})`
+                  : !isEnabled
+                  ? 'Oculto nos menus do aplicativo'
+                  : 'Nenhuma conta conectada'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {status === 'expired' && (
               <button
                 type="button"
@@ -262,77 +285,109 @@ export const SettingsModal: React.FC = () => {
                 <span>Sair</span>
               </button>
             ) : (
+              <>
+                {isEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => handleLogin(provider, false)}
+                    disabled={isBusy}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold text-white shadow-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 ${
+                      isGoogle ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-sky-600 hover:bg-sky-700'
+                    }`}
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Conectar</span>
+                  </button>
+                )}
+
+                {isCompletelyDisconnected && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isEnabled}
+                    aria-label={isEnabled ? `Desativar ${label}` : `Ativar ${label}`}
+                    title={isEnabled ? `Ocultar ${label} do aplicativo` : `Exibir ${label} no aplicativo`}
+                    onClick={() => handleToggleProviderEnabled(provider)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
+                      isEnabled
+                        ? isGoogle
+                          ? 'bg-emerald-500'
+                          : 'bg-sky-500'
+                        : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        isEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {(isEnabled || Boolean(profile)) && (
+          <>
+            {/* Input Client ID */}
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={clientIdVal}
+                onChange={(e) => setClientIdVal(e.target.value)}
+                placeholder={
+                  isGoogle
+                    ? 'Google OAuth Client ID (ex: 123456-abc.apps.googleusercontent.com)'
+                    : 'Azure Client ID (ex: 00000000-0000-0000-0000-000000000000)'
+                }
+                className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
               <button
                 type="button"
-                onClick={() => handleLogin(provider, false)}
-                disabled={isBusy}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold text-white shadow-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50 ${
-                  isGoogle ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-sky-600 hover:bg-sky-700'
-                }`}
+                onClick={() => handleSaveClientId(provider)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all flex items-center gap-1 shrink-0 cursor-pointer"
               >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Conectar</span>
+                {savedProviderKey === provider ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" /> Salvo!
+                  </>
+                ) : (
+                  'Salvar Chave'
+                )}
               </button>
-            )}
-          </div>
-        </div>
+            </div>
 
-        {/* Input Client ID */}
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={clientIdVal}
-            onChange={(e) => setClientIdVal(e.target.value)}
-            placeholder={
-              isGoogle
-                ? 'Google OAuth Client ID (ex: 123456-abc.apps.googleusercontent.com)'
-                : 'Azure Client ID (ex: 00000000-0000-0000-0000-000000000000)'
-            }
-            className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-          <button
-            type="button"
-            onClick={() => handleSaveClientId(provider)}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-all flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            {savedProviderKey === provider ? (
-              <>
-                <Check className="w-3.5 h-3.5" /> Salvo!
-              </>
-            ) : (
-              'Salvar Chave'
-            )}
-          </button>
-        </div>
+            {/* Dica de Origem / URI com 1 clique para copiar */}
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 px-2.5 py-1.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70">
+              <span className="truncate">
+                <span className="font-medium">{uriLabel}</span>{' '}
+                <code className="font-mono text-slate-700 dark:text-slate-300">{uriToCopy}</code>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopyUri(provider, uriToCopy)}
+                className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                {copiedUri === provider ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-500" /> Copiado
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" /> Copiar
+                  </>
+                )}
+              </button>
+            </div>
 
-        {/* Dica de Origem / URI com 1 clique para copiar */}
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 px-2.5 py-1.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70">
-          <span className="truncate">
-            <span className="font-medium">{uriLabel}</span>{' '}
-            <code className="font-mono text-slate-700 dark:text-slate-300">{uriToCopy}</code>
-          </span>
-          <button
-            type="button"
-            onClick={() => handleCopyUri(provider, uriToCopy)}
-            className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            {copiedUri === provider ? (
-              <>
-                <Check className="w-3 h-3 text-emerald-500" /> Copiado
-              </>
-            ) : (
-              <>
-                <Copy className="w-3 h-3" /> Copiar
-              </>
+            {errText && (
+              <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-lg p-2.5 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errText}</span>
+              </div>
             )}
-          </button>
-        </div>
-
-        {errText && (
-          <div className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 rounded-lg p-2.5 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errText}</span>
-          </div>
+          </>
         )}
       </div>
     );
