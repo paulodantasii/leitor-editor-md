@@ -4,6 +4,8 @@ import { splitDisplayName } from '@/services/displayName';
 export interface ExpandableMetricsParams {
   headScrollWidth: number;
   headClientWidth: number;
+  collapsedScrollWidth?: number;
+  collapsedClientWidth?: number;
   collapsedHeight: number;
   expandedHeight: number;
 }
@@ -17,7 +19,14 @@ export interface ExpandableMetrics {
 export function computeExpandableMetrics(
   params: ExpandableMetricsParams
 ): ExpandableMetrics {
-  const { headScrollWidth, headClientWidth, collapsedHeight, expandedHeight } = params;
+  const {
+    headScrollWidth,
+    headClientWidth,
+    collapsedScrollWidth = 0,
+    collapsedClientWidth = 0,
+    collapsedHeight,
+    expandedHeight,
+  } = params;
   const safeCollapsed = Math.ceil(collapsedHeight);
   const safeExpanded = Math.ceil(expandedHeight);
 
@@ -30,10 +39,10 @@ export function computeExpandableMetrics(
   }
 
   const isHeadOverflowing = headScrollWidth > headClientWidth + 1;
-  const isMultiLineOverflow = safeExpanded > safeCollapsed + 4;
+  const isCollapsedOverflowing = collapsedScrollWidth > collapsedClientWidth + 1;
 
   return {
-    isTruncated: isHeadOverflowing || isMultiLineOverflow,
+    isTruncated: isHeadOverflowing || isCollapsedOverflowing,
     collapsedHeight: safeCollapsed,
     expandedHeight: safeExpanded,
   };
@@ -74,6 +83,8 @@ export function MiddleEllipsisText({
     const next = computeExpandableMetrics({
       headScrollWidth: headEl ? headEl.scrollWidth : 0,
       headClientWidth: headEl ? headEl.clientWidth : 0,
+      collapsedScrollWidth: collapsedEl.scrollWidth,
+      collapsedClientWidth: collapsedEl.clientWidth,
       collapsedHeight: collapsedEl.getBoundingClientRect().height || collapsedEl.offsetHeight,
       expandedHeight: expandedEl.scrollHeight,
     });

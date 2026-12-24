@@ -32,18 +32,37 @@ describe('computeExpandableMetrics', () => {
     });
   });
 
-  it('marks text as truncated when expandedHeight exceeds collapsedHeight by more than 4px', () => {
+  it('returns not truncated when there is no horizontal overflow even if expandedHeight is taller', () => {
     const result = computeExpandableMetrics({
       headScrollWidth: 150,
       headClientWidth: 150,
+      collapsedScrollWidth: 150,
+      collapsedClientWidth: 150,
       collapsedHeight: 18,
       expandedHeight: 36,
     });
 
     expect(result).toEqual({
-      isTruncated: true,
+      isTruncated: false,
       collapsedHeight: 18,
       expandedHeight: 36,
+    });
+  });
+
+  it('marks text as truncated when the collapsed container overflows horizontally', () => {
+    const result = computeExpandableMetrics({
+      headScrollWidth: 0,
+      headClientWidth: 0,
+      collapsedScrollWidth: 180,
+      collapsedClientWidth: 120,
+      collapsedHeight: 16,
+      expandedHeight: 32,
+    });
+
+    expect(result).toEqual({
+      isTruncated: true,
+      collapsedHeight: 16,
+      expandedHeight: 32,
     });
   });
 
